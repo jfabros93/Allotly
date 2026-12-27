@@ -1,8 +1,8 @@
 import type { ComponentProps } from "react";
-import { CalendarDays, ChevronsUpDown, Flag, LayoutDashboard, MessageCircle, Plus, TrendingUp, type LucideIcon } from "lucide-react";
+import { CalendarDays, ChevronsUpDown, Flag, LayoutDashboard, Plus, Sparkles, TrendingUp, type LucideIcon } from "lucide-react";
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader,
-  SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarRail,
+  SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail,
 } from "@/components/ui/sidebar";
 import { useAllotly } from "@/state/allotly-store";
 import { weekOfLabel } from "@/lib/format";
@@ -11,22 +11,23 @@ import { goalLabel } from "@/components/details-sheet";
 export type NavKey = "dashboard" | "log" | "week" | "weigh-ins" | "plan";
 
 export const NAV: { group: "Track" | "Plan"; key: NavKey | "coach"; title: string; icon: LucideIcon }[] = [
+  { group: "Track", key: "coach", title: "Coach", icon: Sparkles },
   { group: "Track", key: "dashboard", title: "Dashboard", icon: LayoutDashboard },
   { group: "Track", key: "log", title: "Log a day", icon: Plus },
   { group: "Track", key: "week", title: "Week at a glance", icon: CalendarDays },
   { group: "Track", key: "weigh-ins", title: "Weigh-ins", icon: TrendingUp },
   { group: "Plan", key: "plan", title: "Plan a big day", icon: Flag },
-  { group: "Plan", key: "coach", title: "Coach", icon: MessageCircle },
 ];
 
 type Props = ComponentProps<typeof Sidebar> & {
   active: NavKey;
   onNavigate: (key: NavKey) => void;
   onOpenDetails: () => void;
+  onCoach: () => void;
 };
 
 /** shadcn sidebar-07: collapses to icons. */
-export function AppSidebar({ active, onNavigate, onOpenDetails, ...props }: Props) {
+export function AppSidebar({ active, onNavigate, onOpenDetails, onCoach, ...props }: Props) {
   const { settings } = useAllotly();
   return (
     <Sidebar collapsible="icon" {...props}>
@@ -52,23 +53,18 @@ export function AppSidebar({ active, onNavigate, onOpenDetails, ...props }: Prop
             <SidebarGroupLabel className="text-[#64748b]">{group}</SidebarGroupLabel>
             <SidebarMenu>
               {NAV.filter((n) => n.group === group).map((n) => {
-                const soon = n.key === "coach";
+                const isCoach = n.key === "coach";
                 return (
                   <SidebarMenuItem key={n.key}>
                     <SidebarMenuButton
-                      tooltip={soon ? "Coach · coming soon" : n.title}
+                      tooltip={isCoach ? "Coach · log food or ask" : n.title}
                       isActive={active === n.key}
-                      disabled={soon}
-                      aria-disabled={soon}
-                      onClick={() => !soon && onNavigate(n.key as NavKey)}
-                      className="data-[active=true]:font-semibold"
+                      onClick={() => (isCoach ? onCoach() : onNavigate(n.key as NavKey))}
+                      className={isCoach ? "font-semibold text-[#5b21b6]" : "data-[active=true]:font-semibold"}
                     >
                       <n.icon />
                       <span>{n.title}</span>
                     </SidebarMenuButton>
-                    {soon && (
-                      <SidebarMenuBadge className="rounded-full bg-[#ede9fe] px-2 text-[11px] font-semibold text-[#6d28d9]">Soon</SidebarMenuBadge>
-                    )}
                   </SidebarMenuItem>
                 );
               })}

@@ -1,11 +1,29 @@
-# Logging with Grok
+# Grok in Allotly
 
-Tell Grok what you ate. Grok estimates the calories, Allotly takes them off
-today's and this week's budget, and Grok tells you what's left.
+Grok does the calorie lookup so you don't have to. There are two ways to use it:
+the coach built into the app, and your own Grok app or bot connected from outside.
 
-There are three ways in. Pick the first one that fits how you use Grok.
+## The coach (inside the app)
 
-## 1. Grok connector (MCP)
+One tap opens it: the round button in the middle of the tab bar on a phone, the
+**Ask Coach** button or the `/` key on a computer.
+
+- "2 eggs and toast with a latte" - it estimates each item, logs them, and says what's left.
+- "Can I fit a bowl of pho?" - it answers and logs nothing.
+- "That was wrong, it was a small latte" - it removes its last entry and logs the fix.
+- "lunch 600" - notes that already have the calories are logged instantly, without calling Grok.
+
+**Setup:** create a key at console.x.ai, add it to the Vercel project as
+`XAI_API_KEY` (Production and Preview), and redeploy. The xAI API is billed by
+usage. Without the key, the coach still logs notes that include calories and
+tells you what's missing for the rest.
+
+The chat keeps today's conversation on your device and starts fresh each day.
+Calorie figures are Grok's estimates.
+
+## Your own Grok app or bot (outside the app)
+
+### Grok connector (MCP)
 
 Allotly has an MCP endpoint, which is what Grok's custom connectors and Grok
 bots speak.
@@ -43,7 +61,7 @@ Suggested instruction for the bot:
 > log_exercise. After logging, tell me in one line what you logged and how many
 > calories I have left today. If I say that was wrong, call undo_last_entry.
 
-## 2. Plain HTTP
+### Plain HTTP
 
 For a bot that can call a URL but doesn't speak MCP. Same key, as
 `Authorization: Bearer <key>`.
@@ -62,15 +80,8 @@ curl -X DELETE https://<your-app>/api/log -H "Authorization: Bearer $KEY"
 ```
 
 `POST /api/log` also accepts `{"text":"lunch 600, ran 2 miles"}`. Text with the
-calories in it is read directly. Text without calories needs `XAI_API_KEY` (below).
+calories in it is read directly. Text without calories needs `XAI_API_KEY`.
 Every reply has a `message` field the bot can repeat as-is.
-
-## 3. Inside the app
-
-The "What did you eat or do?" box reads notes that include calories on its own.
-To let it estimate ("chicken burrito and a coke"), add an xAI API key to the
-Vercel project as `XAI_API_KEY` and redeploy. This is the only part that calls
-the xAI API from Allotly, so it's the only part that needs a key or costs anything.
 
 ## How entries show up
 

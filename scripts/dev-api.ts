@@ -9,7 +9,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 process.env.ALLOTLY_PASSCODE ||= "dev";
 if (!process.env.BLOB_READ_WRITE_TOKEN) process.env.ALLOTLY_DEV_FILE ||= ".allotly-dev.json";
 
-const routes = ["state", "log", "summary", "parse", "mcp"];
+const routes = ["state", "log", "summary", "mcp", "coach"];
 const port = Number(process.env.PORT || 3001);
 
 createServer(async (req, res) => {

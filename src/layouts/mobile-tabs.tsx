@@ -11,10 +11,12 @@ import { WeighIns } from "@/components/dashboard/weigh-ins";
 import { PlanBigDay } from "@/components/dashboard/plan-big-day";
 import { useAllotly } from "@/state/allotly-store";
 import { cn } from "@/lib/utils";
+import { CoachLauncher, useCoach } from "@/components/coach";
 
 /** Phone layout: one screen per tab, bottom tab bar. */
 export function MobileTabs() {
   const { syncStatus } = useAllotly();
+  const coach = useCoach();
   const [tab, setTab] = useState<MobileTab>("today");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const change = (t: MobileTab) => { setTab(t); window.scrollTo({ top: 0 }); };
@@ -39,6 +41,7 @@ export function MobileTabs() {
               </div>
             </div>
             <Hero variant="mobile" />
+            <CoachLauncher />
             <StatTiles variant="mobile" />
             <Notices />
             <LoggingSection variant="mobile" />
@@ -48,7 +51,7 @@ export function MobileTabs() {
         {tab === "plan" && <PlanBigDay variant="mobile" />}
         {tab === "weight" && <WeighIns variant="mobile" />}
       </div>
-      <MobileTabBar tab={tab} onChange={change} />
+      <MobileTabBar tab={tab} onChange={change} onCoach={() => coach.open()} />
       <DetailsSheet open={detailsOpen} onOpenChange={setDetailsOpen} side="bottom" />
     </div>
   );

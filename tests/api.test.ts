@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import stateHandler from "../api/state.js";
 import logHandler from "../api/log.js";
 import summaryHandler from "../api/summary.js";
-import parseHandler from "../api/parse.js";
+import coachHandler from "../api/coach.js";
 import mcpHandler from "../api/mcp.js";
 import { resetDevStore, mutate, readState } from "../api/_lib/store.js";
 import { applyOp, makeEntry } from "../shared/model.js";
@@ -29,7 +29,7 @@ describe("who gets in", () => {
     }
     expect((await call(logHandler, { method: "POST", body: { items: [{ name: "x", calories: 100 }] } })).status).toBe(401);
     expect((await call(mcpHandler, { method: "POST", body: { jsonrpc: "2.0", id: 1, method: "tools/list" } })).status).toBe(401);
-    expect((await call(parseHandler, { method: "POST", body: { text: "lunch 600" } })).status).toBe(401);
+    expect((await call(coachHandler, { method: "POST", body: { messages: [{ role: "user", content: "hi" }] } })).status).toBe(401);
   });
   it("lets a bot in with a bearer token, the header, or ?key=", async () => {
     expect((await call(summaryHandler, { headers: { Authorization: "Bearer test-pass" } })).status).toBe(200);
@@ -140,10 +140,9 @@ describe("logging from a bot", () => {
       return new Response(JSON.stringify({ output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: JSON.stringify({ items: [{ name: "Chicken burrito", calories: 652.4, type: "food" }, { name: "Coke", calories: 140, type: "food" }] }) }] }] }));
     });
     vi.stubGlobal("fetch", fetchMock);
-    const parsed = await call(parseHandler, { method: "POST", headers: PASS, body: { text: "chicken burrito and a coke" } });
-    expect(parsed.body).toEqual({ via: "grok", items: [{ name: "Chicken burrito", calories: 652, type: "food" }, { name: "Coke", calories: 140, type: "food" }] });
+    const r = await post({ text: "chicken burrito and a coke" });
+    expect(r.body.logged.map((l: any) => [l.name, l.calories])).toEqual([["Chicken burrito", 652], ["Coke", 140]]);
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/responses$/);
-    expect((await readState()).entries).toHaveLength(0); // parsing never logs by itself
   });
 });
 
@@ -182,5 +181,83 @@ describe("the MCP endpoint", () => {
     expect(unknown.body.error.code).toBe(-32601);
     const batch = await rpc([{ jsonrpc: "2.0", id: 5, method: "ping" }, { jsonrpc: "2.0", id: 6, method: "tools/list" }]);
     expect(batch.body).toHaveLength(2);
+  });
+});
+
+describe("the in-app coach", () => {
+  const ask = (content: string, history: unknown[] = []) =>
+    call(coachHandler, { method: "POST", headers: PASS, body: { messages: [...history, { role: "user", content }] } });
+  const reply = (body: unknown) => new Response(JSON.stringify(body));
+
+  it("says what it needs when there is no key, and refuses empty chats", async () => {
+    const r = await ask("I had a burrito");
+    expect(r.status).toBe(422);
+    expect(r.body.needsKey).toBe(true);
+    process.env.XAI_API_KEY = "xai-test";
+    expect((await call(coachHandler, { method: "POST", headers: PASS, body: { messages: [] } })).status).toBe(400);
+    expect((await call(coachHandler, { method: "POST", headers: PASS, body: { messages: [{ role: "assistant", content: "hi" }] } })).status).toBe(400);
+  });
+
+  it("lets Grok log through the tools, then passes its answer back", async () => {
+    process.env.XAI_API_KEY = "xai-test";
+    const sent: any[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      sent.push(body);
+      if (sent.length === 1) {
+        return reply({ id: "resp_1", output: [{ type: "reasoning" }, { type: "function_call", call_id: "call_1", name: "log_food", arguments: JSON.stringify({ items: [{ name: "Chicken burrito", calories: 650 }, { name: "Coke", calories: 140 }] }) }] });
+      }
+      return reply({ id: "resp_2", output: [{ type: "message", content: [{ type: "output_text", text: "Logged a chicken burrito (650) and a Coke (140)." }] }] });
+    }));
+    const r = await ask("I had a chicken burrito and a coke");
+    expect(r.status).toBe(200);
+    expect(r.body.reply).toBe("Logged a chicken burrito (650) and a Coke (140).");
+    expect(r.body.logged.map((l: any) => [l.name, l.calories, l.type])).toEqual([["Chicken burrito", 650, "food"], ["Coke", 140, "food"]]);
+
+    // First request: the system prompt with today's numbers, the chat, and the tools.
+    expect(sent[0].input[0].role).toBe("system");
+    expect(sent[0].input[0].content).toContain("calories left today");
+    expect(sent[0].input.at(-1)).toEqual({ role: "user", content: "I had a chicken burrito and a coke" });
+    expect(sent[0].tools.map((t: any) => t.name)).toContain("log_food");
+    expect(sent[0].tools.every((t: any) => t.type === "function" && t.parameters.type === "object")).toBe(true);
+    // Second request: the tool result, tied to the first response.
+    expect(sent[1].previous_response_id).toBe("resp_1");
+    expect(sent[1].input[0]).toMatchObject({ type: "function_call_output", call_id: "call_1" });
+    expect(sent[1].input[0].output).toContain("Logged: Chicken burrito 650, Coke 140.");
+
+    const state = await readState();
+    expect(state.entries.map((e) => [e.label, e.kcal, e.source])).toEqual([["Chicken burrito", 650, "grok"], ["Coke", 140, "grok"]]);
+  });
+
+  it("answers a question without logging anything", async () => {
+    process.env.XAI_API_KEY = "xai-test";
+    vi.stubGlobal("fetch", vi.fn(async () => reply({ id: "r", output_text: "A glazed donut is about 250 calories. You have room for it." })));
+    const r = await ask("can I fit a donut?", [{ role: "user", content: "hi" }, { role: "assistant", content: "Hi." }]);
+    expect(r.body).toEqual({ reply: "A glazed donut is about 250 calories. You have room for it.", logged: [], removed: [] });
+    expect((await readState()).entries).toHaveLength(0);
+  });
+
+  it("tells the model when a tool call was bad, and never loops forever", async () => {
+    process.env.XAI_API_KEY = "xai-test";
+    let n = 0;
+    const sent: any[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_u: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)));
+      n++;
+      return reply({ id: `r${n}`, output: [{ type: "function_call", call_id: `c${n}`, name: "log_food", arguments: "{\"items\":[]}" }] });
+    }));
+    const r = await ask("log nothing");
+    expect(n).toBe(6); // the first ask plus five rounds
+    expect(sent[1].input[0].output).toMatch(/^Error: /);
+    expect(r.body.reply).toContain("didn't catch that");
+    expect((await readState()).entries).toHaveLength(0);
+  });
+
+  it("reports an outage as an outage", async () => {
+    process.env.XAI_API_KEY = "xai-test";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 503 })));
+    const r = await ask("I had toast");
+    expect(r.status).toBe(502);
+    expect(r.body.error).toContain("couldn't reach Grok");
   });
 });

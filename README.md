@@ -9,8 +9,8 @@ and workouts, and today's target rebalances from whatever is left.
 - **Entries, not totals.** Each thing you log is its own dated entry, so you can
   remove one item, see what a day was made of, and the week starts over by itself
   on Monday. Earlier weeks are kept.
-- **Type to log.** "lunch 600", "ran 2 miles", or with Grok connected, "chicken burrito and a coke".
-- **Log with Grok.** Tell your Grok bot what you ate and it logs it here. See [docs/GROK.md](docs/GROK.md).
+- **Coach.** One tap opens a chat with Grok. Say what you ate and it finds the calories and logs it; ask about a food and it answers. "lunch 600" logs instantly with no AI. See [docs/GROK.md](docs/GROK.md).
+- **Your own Grok app or bot** can log here too, through an MCP connector.
 - **Plan a big day**, **move calories between upcoming days**, and **weigh-ins**.
 - **Sync** across devices behind a passcode. The app and a bot can write at the same time without losing either change.
 
@@ -32,6 +32,7 @@ Local data is kept in `.allotly-dev.json`.
 ## Deploy (Vercel)
 
 Connect a Vercel Blob store (private) to the project and set `ALLOTLY_PASSCODE`.
+Set `XAI_API_KEY` to turn on the coach.
 Optional settings are in [.env.example](.env.example).
 
 ## How it's put together
@@ -41,7 +42,7 @@ Optional settings are in [.env.example](.env.example).
 | `shared/` | The data model, every allowed change ("ops"), the week math, dates, and the no-AI text reader. Used by both the app and the API. |
 | `api/state.ts` | The app's endpoint: read the state, or apply ops to it. |
 | `api/log.ts`, `api/summary.ts`, `api/mcp.ts` | Bot endpoints (plain HTTP and MCP). |
-| `api/parse.ts` | Turns typed text into items, with Grok when a key is set. |
+| `api/coach.ts` | The in-app coach: Grok with the same tools the MCP endpoint offers. |
 | `api/_lib/store.ts` | One private JSON file in Vercel Blob, written only if it hasn't changed since it was read, with a daily backup. |
 | `src/` | The React app: sidebar and dashboard on desktop, tabs on mobile. |
 | `tests/` | Model, migration, auth, concurrency, bot and MCP tests. |

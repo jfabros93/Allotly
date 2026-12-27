@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { ArrowUp, Loader2, X } from "lucide-react";
+import { useState } from "react";
+import { X } from "lucide-react";
 import { useAllotly } from "@/state/allotly-store";
 import { fmt, num } from "@/lib/format";
 import { dayNet } from "@/lib/week";
@@ -17,72 +17,6 @@ const EXERCISE = [
   { label: "Lunch walk", cals: 150 },
   { label: "Gym", cals: 250 },
 ];
-
-type Note = { kind: "added"; text: string; ids: string[] } | { kind: "error"; text: string } | null;
-
-/** Type what you ate or did; numbers are read as-is, anything else is estimated by Grok. */
-function PromptBox({ mobile }: { mobile: boolean }) {
-  const { parseText, addItems, removeEntries, day } = useAllotly();
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<Note>(null);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    const t = text.trim();
-    if (!t || busy) return;
-    setBusy(true);
-    setNote(null);
-    const r = await parseText(t);
-    setBusy(false);
-    if ("error" in r) { setNote({ kind: "error", text: r.error }); return; }
-    const ids = addItems(r.items);
-    setText("");
-    setNote({
-      kind: "added",
-      ids,
-      text: `Added to ${day}: ${r.items.map((i) => `${i.name} ${i.type === "exercise" ? "−" : ""}${fmt(i.calories)}`).join(", ")}${r.via === "grok" ? " (Grok's estimate)" : ""}`,
-    });
-  };
-
-  return (
-    <form onSubmit={submit} className="flex flex-col gap-1.5">
-      <label htmlFor="log-prompt" className="text-xs text-[#475569]">What did you eat or do?</label>
-      <div className="flex items-center gap-2 rounded-[12px] border border-[#cbd5e1] bg-white py-1 pr-1 pl-3 focus-within:ring-2 focus-within:ring-[#7c3aed]/40">
-        <input
-          id="log-prompt"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={mobile ? "lunch 600, or chicken burrito" : "lunch 600 · ran 2 miles · chicken burrito and a coke"}
-          autoComplete="off"
-          enterKeyHint="send"
-          className="min-w-0 flex-1 border-none bg-transparent py-2 font-[inherit] text-base text-[#0f172a] outline-none"
-        />
-        <button
-          type="submit"
-          disabled={busy || !text.trim()}
-          aria-label="Log it"
-          className={cn("bg-brand flex shrink-0 items-center justify-center rounded-[9px] border-none text-white disabled:opacity-40", mobile ? "size-11" : "size-9")}
-        >
-          {busy ? <Loader2 className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
-        </button>
-      </div>
-      <div className="min-h-[18px] text-xs" role="status">
-        {busy && <span className="text-[#475569]">Working out the calories…</span>}
-        {!busy && note?.kind === "error" && <span className="text-[#b91c1c]">{note.text}</span>}
-        {!busy && note?.kind === "added" && (
-          <span className="text-[#15803d]">
-            {note.text}.{" "}
-            <button type="button" onClick={() => { removeEntries(note.ids); setNote(null); }} className="border-none bg-transparent p-0 text-xs text-[#475569] underline">
-              Undo
-            </button>
-          </span>
-        )}
-        {!busy && !note && <span className="text-[#64748b]">Include the calories, or leave them out and Grok estimates.</span>}
-      </div>
-    </form>
-  );
-}
 
 function ImportNotice() {
   const { importedCount, resolveImport } = useAllotly();
@@ -150,10 +84,9 @@ export function LoggingSection({ variant }: { variant: "desktop" | "mobile" }) {
       <div className={cn("flex flex-col rounded-xl bg-white text-[#0f172a]", mobile ? "gap-3 p-3" : "gap-3.5 rounded-[14px] p-4")}>
         <DayPills value={day} onChange={setDay} size={mobile ? "touch" : "md"} label="Day to log" />
         <ImportNotice />
-        <PromptBox mobile={mobile} />
 
         <div className="flex flex-col gap-2">
-          <div className="text-xs text-[#475569]">Quick add</div>
+          <div className="text-xs text-[#475569]">Quick add to {day}</div>
           <div className="flex flex-wrap items-center gap-2">
             {FOOD.map((f) => (
               <button key={f.label} type="button" className={chip} onClick={() => addEntry("food", f.cals, f.label)}>

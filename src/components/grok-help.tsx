@@ -42,13 +42,13 @@ export function GrokHelp({ className }: { className?: string }) {
         className={cn("inline-flex items-center gap-1.5 rounded-lg border border-[#ddd6fe] bg-[#f5f3ff] px-3 text-[13px] font-medium text-[#5b21b6]", className)}
       >
         <Sparkles className="size-3.5" />
-        Log with Grok
+        Connect your Grok app
       </button>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent side={isMobile ? "bottom" : "right"} className="max-h-[90dvh] overflow-y-auto font-sans">
           <SheetHeader>
-            <SheetTitle>Log with Grok</SheetTitle>
-            <SheetDescription>Tell Grok what you ate. It works out the calories and takes them off your budget.</SheetDescription>
+            <SheetTitle>Connect your Grok app</SheetTitle>
+            <SheetDescription>Optional. The coach here already does this; connect Grok too if you also want to log from the Grok app or a Grok bot.</SheetDescription>
           </SheetHeader>
           <div className="flex flex-col gap-4 px-4 pb-6">
             <CopyRow value={url} />

@@ -42,7 +42,7 @@ export async function logItems(input: { items?: unknown; text?: unknown; date?: 
   const summary = summarize(state, todayFor(state));
   const logged = result.map((e) => ({ id: e.id, name: e.label, calories: e.kcal, type: e.kind === "food" ? ("food" as const) : ("exercise" as const), date: e.date }));
   const when = logged[0].date === summary.date ? "" : ` for ${logged[0].date}`;
-  return { logged, summary, message: `Logged${when}: ${describe(logged)}. ${summary.message}` };
+  return { logged, summary, message: `Logged${when}: ${describe(logged)}. ${summary.short}` };
 }
 
 /** Remove the most recent thing the bot logged. */
@@ -53,9 +53,9 @@ export async function undoLast(): Promise<{ removed: LogResult["logged"][number]
     return last ? { state: applyOp(before, { op: "deleteEntry", id: last.id }), result: last } : { state: before, result: null };
   });
   const summary = summarize(state, todayFor(state));
-  if (!result) return { removed: null, summary, message: `Nothing to undo. ${summary.message}` };
+  if (!result) return { removed: null, summary, message: `Nothing to undo. ${summary.short}` };
   const removed = { id: result.id, name: result.label, calories: result.kcal, type: result.kind === "food" ? ("food" as const) : ("exercise" as const), date: result.date };
-  return { removed, summary, message: `Removed ${removed.name} (${removed.calories}) from ${removed.date}. ${summary.message}` };
+  return { removed, summary, message: `Removed ${removed.name} (${removed.calories}) from ${removed.date}. ${summary.short}` };
 }
 
 export async function getSummary(): Promise<Summary> {

@@ -315,6 +315,7 @@ export function summarize(state: State, today: string) {
     today: { eaten, burned, net: eaten - burned, target, left },
     week: { budget: weekBudget, eaten: Math.round(calc.totalFood), burned: Math.round(calc.totalBurn), left: weekLeft },
     entriesToday: entriesOn(state.entries, today).map((e) => ({ id: e.id, name: e.label, calories: e.kcal, type: e.kind === "food" ? "food" : "exercise" })),
+    short: `${dayPart[0].toUpperCase()}${dayPart.slice(1)}; ${weekPart}.`,
     message: `${dayPart}. Eaten so far today: ${fmt(eaten)}${burnPart}. ${weekPart[0].toUpperCase()}${weekPart.slice(1)}.${skipped}`,
     untrackedDays: calc.untracked,
   };

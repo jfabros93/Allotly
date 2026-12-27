@@ -6,7 +6,7 @@ import {
   applyOp, applyOps, emptyState, entriesOn, makeEntry, normalizeState, weekView,
   type Entry, type EntryKind, type Op, type State,
 } from "../../shared/model.js";
-import { parseQuick, type ParsedItem } from "../../shared/parse.js";
+import type { ParsedItem } from "../../shared/parse.js";
 
 const CACHE_KEY = "allotly-v2";
 const V1_KEY = "dynamic-calorie-counter-v1";
@@ -15,7 +15,9 @@ const PASSCODE_KEY = "allotly-passcode";
 const POLL_MS = 60_000;
 
 export type SyncStatus = "saved" | "syncing" | "offline";
-export type ParseResult = { items: ParsedItem[]; via: "numbers" | "grok" } | { error: string; needsKey?: boolean };
+export type CoachMessage = { role: "user" | "assistant"; content: string };
+export type CoachLogged = { id: string; name: string; calories: number; type: "food" | "exercise"; date: string };
+export type CoachResult = { reply: string; logged: CoachLogged[] } | { error: string; needsKey?: boolean };
 
 type Store = {
   settings: Settings;
@@ -41,9 +43,14 @@ type Store = {
   setDay: (d: string) => void;
   setField: (key: keyof Settings, v: string) => void;
   addEntry: (kind: EntryKind, kcal: number, label: string) => string[];
-  addItems: (items: ParsedItem[]) => string[];
+  /** Adds to the selected day unless a date is given. */
+  addItems: (items: ParsedItem[], onDate?: string) => string[];
+  /** Calories left today (not the selected day). */
+  leftToday: number;
+  /** True when this browser is connected to the server (a passcode is saved). */
+  canSync: boolean;
+  askCoach: (messages: CoachMessage[]) => Promise<CoachResult>;
   removeEntries: (ids: string[]) => void;
-  parseText: (text: string) => Promise<ParseResult>;
   clearDay: (d: string) => void;
   clearWeek: () => void;
   resolveImport: (keep: boolean) => void;
@@ -242,34 +249,36 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
     [state.entries, weekStart],
   );
 
-  const addEntries = (list: { kind: EntryKind; kcal: number; label: string }[]): string[] => {
+  const addEntries = (list: { kind: EntryKind; kcal: number; label: string }[], onDate: string = date): string[] => {
     const now = Date.now();
     const entries = list
       .filter((e) => e.kcal > 0)
-      .map((e, i) => makeEntry({ date, kind: e.kind, kcal: e.kcal, label: e.label, source: "app", at: now + i }));
+      .map((e, i) => makeEntry({ date: onDate, kind: e.kind, kcal: e.kcal, label: e.label, source: "app", at: now + i }));
     if (entries.length) dispatch({ op: "addEntries", entries });
     return entries.map((e) => e.id);
   };
 
-  const parseText = async (text: string): Promise<ParseResult> => {
-    const quick = parseQuick(text, num(state.settings.weight));
-    if (quick) return { items: quick, via: "numbers" };
+  const askCoach = async (messages: CoachMessage[]): Promise<CoachResult> => {
     const passcode = ls.get(PASSCODE_KEY);
-    if (!passcode) return { error: "Add the calories yourself (like \"lunch 600\"), or turn on sync so Grok can estimate them.", needsKey: true };
+    if (!passcode) return { error: "The coach needs sync turned on. Reload and enter your passcode." };
     try {
-      const res = await fetch("/api/parse", {
+      const res = await fetch("/api/coach", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Allotly-Passcode": passcode },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ messages }),
       });
-      const data = (await res.json()) as { items?: ParsedItem[]; via?: "numbers" | "grok"; error?: string; needsKey?: boolean };
-      if (!res.ok || !data.items) return { error: data.error ?? "Couldn't read that.", needsKey: data.needsKey };
-      if (data.items.length === 0) return { error: "Couldn't find anything to log in that." };
-      return { items: data.items, via: data.via ?? "grok" };
+      const data = (await res.json()) as { reply?: string; logged?: CoachLogged[]; error?: string; needsKey?: boolean };
+      if (!res.ok || !data.reply) return { error: data.error ?? "The coach didn't answer. Try again.", needsKey: data.needsKey };
+      // The coach logs on the server; pull the result in.
+      void sync();
+      return { reply: data.reply, logged: data.logged ?? [] };
     } catch {
-      return { error: "Couldn't reach the server. Add the calories yourself, like \"lunch 600\"." };
+      return { error: "Couldn't reach the coach. Check your connection and try again." };
     }
   };
+
+  const todayDay = dayNameOf(today);
+  const leftToday = Math.round(calc.targetFor(todayDay) - (num(logs[todayDay]?.food ?? "") - num(logs[todayDay]?.burn ?? "")));
 
   const nudge = (d: string, delta: number) => {
     const others = calc.upcoming.filter((x) => x !== d);
@@ -290,9 +299,11 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
     setDay: (d) => { if (DAYS.includes(d)) setDay(d); },
     setField: (key, v) => dispatch({ op: "setSettings", patch: { [key]: v } }),
     addEntry: (kind, kcal, label) => addEntries([{ kind, kcal, label }]),
-    addItems: (items) => addEntries(items.map((i) => ({ kind: i.type === "exercise" ? "burn" : "food", kcal: i.calories, label: i.name }))),
+    addItems: (items, onDate) => addEntries(items.map((i) => ({ kind: i.type === "exercise" ? "burn" : "food", kcal: i.calories, label: i.name })), onDate),
+    leftToday,
+    canSync: !!ls.get(PASSCODE_KEY),
+    askCoach,
     removeEntries: (ids) => ids.forEach((id) => dispatch({ op: "deleteEntry", id })),
-    parseText,
     clearDay: (d) => dispatch({ op: "clearDay", date: dateForDay(weekStart, d) }),
     clearWeek: () => {
       if (!window.confirm("Clear this week? This removes every entry from Monday to Sunday and your plan. Earlier weeks are kept.")) return;

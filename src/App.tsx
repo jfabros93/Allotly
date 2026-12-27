@@ -5,6 +5,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { DesktopDashboard } from "@/layouts/desktop-dashboard";
 import { MobileTabs } from "@/layouts/mobile-tabs";
 import { inputCls } from "@/components/brand";
+import { CoachProvider } from "@/components/coach";
 
 function PasscodePrompt() {
   const { submitPasscode, continueOffline } = useAllotly();
@@ -41,7 +42,7 @@ function Shell() {
   const { showPasscodePrompt } = useAllotly();
   const isMobile = useIsMobile();
   if (showPasscodePrompt) return <PasscodePrompt />;
-  return isMobile ? <MobileTabs /> : <DesktopDashboard />;
+  return <CoachProvider>{isMobile ? <MobileTabs /> : <DesktopDashboard />}</CoachProvider>;
 }
 
 export default function App() {
