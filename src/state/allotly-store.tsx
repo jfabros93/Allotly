@@ -1,23 +1,38 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { DAYS, type DayLog, type Plan, type Settings, type WeekCalc, type WeighIn } from "@/lib/week";
+import { num, todayStr } from "@/lib/format";
+import { dateForDay, dayNameOf, weekStartOf } from "../../shared/dates.js";
 import {
-  DAYS, DEFAULT_PLAN, DEFAULT_SETTINGS, SEED_LOGS, SEED_WEIGHINS,
-  computeWeek, emptyWeek, normalizeLogs, sortWeighins, todayIndex,
-  type AppState, type DayLog, type Plan, type Settings, type WeekCalc, type WeighIn,
-} from "@/lib/week";
-import { num } from "@/lib/format";
+  applyOp, applyOps, emptyState, entriesOn, makeEntry, normalizeState, weekView,
+  type Entry, type EntryKind, type Op, type State,
+} from "../../shared/model.js";
+import { parseQuick, type ParsedItem } from "../../shared/parse.js";
 
-const STORE_KEY = "dynamic-calorie-counter-v1";
+const CACHE_KEY = "allotly-v2";
+const V1_KEY = "dynamic-calorie-counter-v1";
+const V1_DONE_KEY = "allotly-v1-migrated";
 const PASSCODE_KEY = "allotly-passcode";
+const POLL_MS = 60_000;
 
 export type SyncStatus = "saved" | "syncing" | "offline";
+export type ParseResult = { items: ParsedItem[]; via: "numbers" | "grok" } | { error: string; needsKey?: boolean };
 
 type Store = {
   settings: Settings;
+  /** Day totals for the current week, derived from the entries. */
   logs: Record<string, DayLog>;
   weighins: WeighIn[];
   plan: Plan | null;
   shifts: Record<string, number>;
+  /** The selected day of the current week, "Mon".."Sun". */
   day: string;
+  /** The selected day as a date. */
+  date: string;
+  today: string;
+  weekStart: string;
+  dayEntries: Entry[];
+  /** Day totals carried over from the old version of the app that still need a keep/remove answer. */
+  importedCount: number;
   calc: WeekCalc;
   calPerMile: number;
   syncStatus: SyncStatus;
@@ -25,10 +40,13 @@ type Store = {
   hasShifts: boolean;
   setDay: (d: string) => void;
   setField: (key: keyof Settings, v: string) => void;
-  setLog: (d: string, key: keyof DayLog, v: string) => void;
-  addTo: (key: keyof DayLog, amount: number) => void;
+  addEntry: (kind: EntryKind, kcal: number, label: string) => string[];
+  addItems: (items: ParsedItem[]) => string[];
+  removeEntries: (ids: string[]) => void;
+  parseText: (text: string) => Promise<ParseResult>;
   clearDay: (d: string) => void;
-  startNewWeek: () => void;
+  clearWeek: () => void;
+  resolveImport: (keep: boolean) => void;
   addWeighin: (date: string, weight: string) => boolean;
   removeWeighin: (date: string) => void;
   setPlan: (p: Plan | null) => void;
@@ -46,111 +64,212 @@ export function useAllotly(): Store {
   return s;
 }
 
+const ls = {
+  get: (k: string): string | null => { try { return window.localStorage.getItem(k); } catch { return null; } },
+  set: (k: string, v: string) => { try { window.localStorage.setItem(k, v); } catch { /* storage unavailable */ } },
+  del: (k: string) => { try { window.localStorage.removeItem(k); } catch { /* storage unavailable */ } },
+};
+
+const isBlank = (s: State) => s.rev === 0 && s.entries.length === 0 && s.weighins.length === 0;
+
+/** Data from the old version that has not been moved over yet, if any. */
+const readV1 = (): unknown => {
+  if (ls.get(V1_DONE_KEY)) return null;
+  try { return JSON.parse(ls.get(V1_KEY) ?? "null"); } catch { return null; }
+};
+
+/** What this browser last knew: the saved copy plus changes that haven't reached the server. */
+const readCache = (): { base: State; pending: Op[] } => {
+  const today = todayStr();
+  try {
+    const raw = JSON.parse(ls.get(CACHE_KEY) ?? "null") as { base?: unknown; pending?: Op[] } | null;
+    if (raw?.base) return { base: normalizeState(raw.base, today), pending: Array.isArray(raw.pending) ? raw.pending : [] };
+  } catch { /* fall through */ }
+  const v1 = readV1();
+  return { base: v1 ? normalizeState(v1, today) : emptyState(), pending: [] };
+};
+
+/** Typing in a field sends one op per keystroke; keep only the latest of each kind. */
+const pushOp = (pending: Op[], op: Op, inFlight: number): Op[] => {
+  // Never merge into an op that is already on its way to the server.
+  const last = pending.length > inFlight ? pending[pending.length - 1] : undefined;
+  if (last && op.op === "setSettings" && last.op === "setSettings") {
+    return [...pending.slice(0, -1), { op: "setSettings", patch: { ...last.patch, ...op.patch } }];
+  }
+  if (last && op.op === "setShifts" && last.op === "setShifts" && last.weekStart === op.weekStart) {
+    return [...pending.slice(0, -1), op];
+  }
+  return [...pending, op];
+};
+
 export function AllotlyProvider({ children }: { children: ReactNode }) {
-  // Defaults (including demo data) only show on a first-ever run with nothing saved.
-  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
-  const [logs, setLogs] = useState<Record<string, DayLog>>(SEED_LOGS);
-  const [weighins, setWeighins] = useState<WeighIn[]>(SEED_WEIGHINS);
-  const [plan, setPlan] = useState<Plan | null>(DEFAULT_PLAN);
-  const [shifts, setShifts] = useState<Record<string, number>>({});
-  const [day, setDay] = useState<string>(DAYS[todayIndex()]);
-  const [loaded, setLoaded] = useState(false);
+  const initial = useRef(readCache());
+  const baseRef = useRef<State>(initial.current.base);
+  const pendingRef = useRef<Op[]>(initial.current.pending);
+  const busyRef = useRef(false);
+  /** How many ops at the front of the queue are in a request right now. */
+  const inFlightRef = useRef(0);
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tzChecked = useRef(false);
+
+  const [state, setState] = useState<State>(() => applyOps(baseRef.current, pendingRef.current));
+  const [today, setToday] = useState<string>(todayStr());
+  const [day, setDay] = useState<string>(dayNameOf(todayStr()));
   const [showPasscodePrompt, setShowPasscodePrompt] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("saved");
-  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const stateRef = useRef<AppState>({ settings, logs, weighins, plan, shifts });
-  stateRef.current = { settings, logs, weighins, plan, shifts };
 
-  const applyState = (s: Partial<AppState>) => {
-    if (s.settings) setSettings(s.settings);
-    if (s.logs) setLogs(normalizeLogs(s.logs));
-    if (s.weighins) setWeighins(sortWeighins(s.weighins));
-    if (s.plan !== undefined) setPlan(s.plan);
-    if (s.shifts) setShifts(s.shifts);
-  };
-
-  // Load from localStorage first
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(STORE_KEY);
-      if (raw) applyState(JSON.parse(raw) as Partial<AppState>);
-    } catch {
-      // storage unavailable
-    }
-    setLoaded(true);
+  const publish = useCallback(() => {
+    setState(applyOps(baseRef.current, pendingRef.current));
+    ls.set(CACHE_KEY, JSON.stringify({ base: baseRef.current, pending: pendingRef.current }));
   }, []);
 
-  const saveToServer = useCallback(async (state: AppState, passcode: string) => {
+  /** Send a request to the server. Returns the new saved state, or null if it didn't work. */
+  const call = useCallback(async (init?: { body: unknown }): Promise<State | null> => {
+    const passcode = ls.get(PASSCODE_KEY);
+    if (!passcode) return null;
     try {
-      const response = await fetch("/api/data", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", "X-Allotly-Passcode": passcode },
-        body: JSON.stringify(state),
+      const res = await fetch("/api/state", {
+        method: init ? "POST" : "GET",
+        headers: { "X-Allotly-Passcode": passcode, ...(init ? { "Content-Type": "application/json" } : {}) },
+        body: init ? JSON.stringify(init.body) : undefined,
       });
-      if (response.status === 401) {
-        window.localStorage.removeItem(PASSCODE_KEY);
+      if (res.status === 401) {
+        ls.del(PASSCODE_KEY);
         setShowPasscodePrompt(true);
         setSyncStatus("offline");
-        return;
+        return null;
       }
-      setSyncStatus(response.ok ? "saved" : "offline");
+      if (!res.ok) { setSyncStatus("offline"); return null; }
+      const data = (await res.json()) as { state?: unknown };
+      return normalizeState(data.state, todayStr());
     } catch {
       setSyncStatus("offline");
+      return null;
     }
   }, []);
 
-  // Then fetch from the server
-  useEffect(() => {
-    if (!loaded) return;
-    const run = async () => {
-      const passcode = window.localStorage.getItem(PASSCODE_KEY);
-      if (!passcode) { setShowPasscodePrompt(true); return; }
-      try {
-        const response = await fetch("/api/data", { headers: { "X-Allotly-Passcode": passcode } });
-        if (response.status === 401) {
-          window.localStorage.removeItem(PASSCODE_KEY);
-          setShowPasscodePrompt(true);
-          return;
-        }
-        if (!response.ok) { setSyncStatus("offline"); return; }
-        const serverData = (await response.json()) as Partial<AppState>;
-        if (serverData.settings) {
-          applyState(serverData);
-          window.localStorage.setItem(STORE_KEY, JSON.stringify(serverData));
-        } else {
-          await saveToServer(stateRef.current, passcode);
-        }
-        setSyncStatus("saved");
-      } catch {
-        setSyncStatus("offline");
-      }
-    };
-    run();
-  }, [loaded, saveToServer]);
-
-  // Save to localStorage and (debounced) to the server on every change
-  useEffect(() => {
-    if (!loaded) return;
-    const state: AppState = { settings, logs, weighins, plan, shifts };
+  /** Push waiting changes (if any), otherwise just fetch the latest. One request at a time. */
+  const sync = useCallback(async () => {
+    if (busyRef.current || !ls.get(PASSCODE_KEY)) return;
+    busyRef.current = true;
+    let ok = false;
     try {
-      window.localStorage.setItem(STORE_KEY, JSON.stringify(state));
-    } catch {
-      // storage unavailable
-    }
-    const passcode = window.localStorage.getItem(PASSCODE_KEY);
-    if (!passcode) return;
-    setSyncStatus("syncing");
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    saveTimeoutRef.current = setTimeout(() => saveToServer(state, passcode), 1000);
-  }, [settings, logs, weighins, plan, shifts, loaded, saveToServer]);
+      const batch = pendingRef.current;
+      inFlightRef.current = batch.length;
+      if (batch.length > 0) setSyncStatus("syncing");
+      let server = await call(batch.length > 0 ? { body: { ops: batch } } : undefined);
+      if (!server) return;
+      const sent = batch.length;
 
-  const calc = useMemo(
-    () => computeWeek({ settings, logs, plan, shifts, todayIdx: todayIndex() }),
-    [settings, logs, plan, shifts],
+      // First contact with an empty server: move this browser's data up, once.
+      if (isBlank(server) && sent === 0) {
+        const v1 = readV1();
+        const local = v1 ?? (isBlank(baseRef.current) ? null : baseRef.current);
+        if (local) server = (await call({ body: { import: local, ops: [] } })) ?? server;
+      }
+      ls.set(V1_DONE_KEY, "1");
+
+      baseRef.current = server;
+      pendingRef.current = pendingRef.current.slice(sent);
+      publish();
+      setSyncStatus("saved");
+      ok = true;
+    } finally {
+      inFlightRef.current = 0;
+      busyRef.current = false;
+      // Changes made while the request was out go next. After a failure, wait
+      // for the next check (once a minute, or when the app is opened again).
+      if (ok && pendingRef.current.length > 0) scheduleFlush();
+    }
+  }, [call, publish]);
+
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
+  function scheduleFlush() {
+    if (flushTimer.current) clearTimeout(flushTimer.current);
+    flushTimer.current = setTimeout(() => { void syncRef.current(); }, 400);
+  }
+
+  const dispatch = useCallback((op: Op) => {
+    if (ls.get(PASSCODE_KEY)) {
+      pendingRef.current = pushOp(pendingRef.current, op, inFlightRef.current);
+      setSyncStatus("syncing");
+      scheduleFlush();
+    } else {
+      // No sync set up: this browser's copy is the saved copy.
+      baseRef.current = applyOp(baseRef.current, op);
+    }
+    publish();
+  }, [publish]);
+
+  // First load, then keep up with changes made elsewhere (another device, or the bot).
+  useEffect(() => {
+    if (!ls.get(PASSCODE_KEY)) setShowPasscodePrompt(true);
+    else void sync();
+    const tick = () => {
+      const now = todayStr();
+      setToday((prev) => {
+        if (prev !== now) setDay(dayNameOf(now)); // a new day (or week) started while the app was open
+        return now;
+      });
+      if (document.visibilityState === "visible") void syncRef.current();
+    };
+    const timer = setInterval(tick, POLL_MS);
+    window.addEventListener("focus", tick);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", tick);
+      document.removeEventListener("visibilitychange", tick);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // The server needs to know the time zone to work out "today" when the bot logs something.
+  useEffect(() => {
+    if (tzChecked.current || syncStatus !== "saved" || !ls.get(PASSCODE_KEY) || baseRef.current.rev === 0) return;
+    tzChecked.current = true;
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && state.settings.tz !== tz) dispatch({ op: "setSettings", patch: { tz } });
+  }, [syncStatus, state.settings.tz, dispatch]);
+
+  const view = useMemo(() => weekView(state, today), [state, today]);
+  const { weekStart, logs, plan, shifts, calc } = view;
+  const date = dateForDay(weekStart, day);
+  const dayEntries = useMemo(() => entriesOn(state.entries, date), [state.entries, date]);
+  const importedCount = useMemo(
+    () => state.entries.filter((e) => e.source === "import" && weekStartOf(e.date) === weekStart).length,
+    [state.entries, weekStart],
   );
 
-  const setLog = (d: string, key: keyof DayLog, v: string) =>
-    setLogs((prev) => ({ ...prev, [d]: { ...prev[d], [key]: v } }));
+  const addEntries = (list: { kind: EntryKind; kcal: number; label: string }[]): string[] => {
+    const now = Date.now();
+    const entries = list
+      .filter((e) => e.kcal > 0)
+      .map((e, i) => makeEntry({ date, kind: e.kind, kcal: e.kcal, label: e.label, source: "app", at: now + i }));
+    if (entries.length) dispatch({ op: "addEntries", entries });
+    return entries.map((e) => e.id);
+  };
+
+  const parseText = async (text: string): Promise<ParseResult> => {
+    const quick = parseQuick(text, num(state.settings.weight));
+    if (quick) return { items: quick, via: "numbers" };
+    const passcode = ls.get(PASSCODE_KEY);
+    if (!passcode) return { error: "Add the calories yourself (like \"lunch 600\"), or turn on sync so Grok can estimate them.", needsKey: true };
+    try {
+      const res = await fetch("/api/parse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Allotly-Passcode": passcode },
+        body: JSON.stringify({ text }),
+      });
+      const data = (await res.json()) as { items?: ParsedItem[]; via?: "numbers" | "grok"; error?: string; needsKey?: boolean };
+      if (!res.ok || !data.items) return { error: data.error ?? "Couldn't read that.", needsKey: data.needsKey };
+      if (data.items.length === 0) return { error: "Couldn't find anything to log in that." };
+      return { items: data.items, via: data.via ?? "grok" };
+    } catch {
+      return { error: "Couldn't reach the server. Add the calories yourself, like \"lunch 600\"." };
+    }
+  };
 
   const nudge = (d: string, delta: number) => {
     const others = calc.upcoming.filter((x) => x !== d);
@@ -159,39 +278,41 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
     calc.upcoming.forEach((x) => { next[x] = shifts[x] || 0; });
     next[d] += delta;
     others.forEach((x) => { next[x] -= delta / others.length; });
-    setShifts(next);
+    dispatch({ op: "setShifts", weekStart, shifts: next });
   };
 
   const store: Store = {
-    settings, logs, weighins, plan, shifts, day, calc,
-    calPerMile: num(settings.weight) * 0.72,
+    settings: state.settings, logs, weighins: state.weighins, plan, shifts,
+    day, date, today, weekStart, dayEntries, importedCount, calc,
+    calPerMile: num(state.settings.weight) * 0.72,
     syncStatus, showPasscodePrompt,
     hasShifts: calc.upcoming.some((d) => Math.abs(shifts[d] || 0) > 0.5),
-    setDay,
-    setField: (key, v) => setSettings((s) => ({ ...s, [key]: v })),
-    setLog,
-    addTo: (key, amount) => setLog(day, key, String(num(logs[day][key]) + amount)),
-    clearDay: (d) => setLogs((prev) => ({ ...prev, [d]: { food: "", burn: "" } })),
-    startNewWeek: () => {
-      if (!window.confirm("Start a new week? This clears every day's food and exercise and removes your plan.")) return;
-      setLogs(emptyWeek());
-      setPlan(null);
-      setShifts({});
+    setDay: (d) => { if (DAYS.includes(d)) setDay(d); },
+    setField: (key, v) => dispatch({ op: "setSettings", patch: { [key]: v } }),
+    addEntry: (kind, kcal, label) => addEntries([{ kind, kcal, label }]),
+    addItems: (items) => addEntries(items.map((i) => ({ kind: i.type === "exercise" ? "burn" : "food", kcal: i.calories, label: i.name }))),
+    removeEntries: (ids) => ids.forEach((id) => dispatch({ op: "deleteEntry", id })),
+    parseText,
+    clearDay: (d) => dispatch({ op: "clearDay", date: dateForDay(weekStart, d) }),
+    clearWeek: () => {
+      if (!window.confirm("Clear this week? This removes every entry from Monday to Sunday and your plan. Earlier weeks are kept.")) return;
+      dispatch({ op: "clearWeek", weekStart });
     },
-    addWeighin: (date, weight) => {
-      if (num(weight) <= 0 || date === "") return false;
-      setWeighins((prev) => sortWeighins([...prev.filter((w) => w.date !== date), { date, weight }]));
+    resolveImport: (keep) => dispatch({ op: "resolveImport", weekStart, keep }),
+    addWeighin: (d, weight) => {
+      if (num(weight) <= 0 || d === "") return false;
+      dispatch({ op: "setWeighin", date: d, weight });
       return true;
     },
-    removeWeighin: (date) => setWeighins((prev) => prev.filter((w) => w.date !== date)),
-    setPlan,
+    removeWeighin: (d) => dispatch({ op: "removeWeighin", date: d }),
+    setPlan: (p) => dispatch({ op: "setPlan", weekStart, plan: p }),
     nudge,
-    evenOut: () => setShifts({}),
+    evenOut: () => dispatch({ op: "setShifts", weekStart, shifts: {} }),
     submitPasscode: (code) => {
       if (!code.trim()) return;
-      window.localStorage.setItem(PASSCODE_KEY, code);
+      ls.set(PASSCODE_KEY, code.trim());
       setShowPasscodePrompt(false);
-      window.location.reload();
+      void sync();
     },
     continueOffline: () => { setShowPasscodePrompt(false); setSyncStatus("offline"); },
   };

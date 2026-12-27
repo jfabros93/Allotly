@@ -5,6 +5,8 @@ export default defineConfig({
   resolve: {
     alias: { "@": path.resolve(__dirname, "./src") },
   },
+  // `npm run dev:api` serves the /api functions locally.
+  server: { proxy: { "/api": "http://localhost:3001" } },
   build: {
     rollupOptions: {
       onwarn(warning, warn) {

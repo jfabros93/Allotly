@@ -3,9 +3,10 @@ import { Separator } from "@/components/ui/separator";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { SyncDot } from "@/components/brand";
 import { useAllotly } from "@/state/allotly-store";
+import { shortDate } from "@/lib/format";
 
 export function SiteHeader({ page, onHome }: { page: string; onHome: () => void }) {
-  const { syncStatus, startNewWeek } = useAllotly();
+  const { syncStatus, weekStart } = useAllotly();
   return (
     <header className="sticky top-0 z-10 flex h-16 shrink-0 items-center gap-3 border-b border-[#e5e7eb] bg-white px-6">
       <SidebarTrigger className="-ml-2 size-9" aria-label="Toggle sidebar" />
@@ -23,9 +24,7 @@ export function SiteHeader({ page, onHome }: { page: string; onHome: () => void 
       </Breadcrumb>
       <div className="ml-auto flex items-center gap-4">
         <SyncDot status={syncStatus} className="text-[13px]" />
-        <button type="button" onClick={startNewWeek} className="min-h-9 rounded-lg border-none bg-[#0f172a] px-3.5 text-sm font-semibold text-white">
-          Start a new week
-        </button>
+        <span className="text-[13px] text-[#64748b]">Week of {shortDate(weekStart).replace(/^\w+, /, "")}</span>
       </div>
     </header>
   );

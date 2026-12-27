@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 type Row =
   | { type: "logged"; d: string; target: number; food: number; burn: number; net: number; kind: "over" | "met" | "under"; result: string }
   | { type: "upcoming"; d: string; budget: number; low: boolean; tag: string }
-  | { type: "empty"; d: string; target: number };
+  | { type: "empty"; d: string; target: number; assumed: number | null };
 
 function useWeekRows(): Row[] {
   const { logs, calc, plan } = useAllotly();
@@ -32,7 +32,7 @@ function useWeekRows(): Row[] {
         : plan?.others[d] !== undefined ? "held" : "";
       return { type: "upcoming", d, budget, low, tag };
     }
-    return { type: "empty", d, target: calc.targetFor(d) };
+    return { type: "empty", d, target: calc.targetFor(d), assumed: calc.untracked.includes(d) ? calc.dailyBudget : null };
   });
 }
 
@@ -103,7 +103,7 @@ function WeekDesktop() {
                   <td className={td}>{fmt(r.target)}</td>
                   <td className={cn(td, "text-[#94a3b8]")}>–</td>
                   <td className={cn(td, "text-[#94a3b8]")}>–</td>
-                  <td className={cn(td, "text-[#94a3b8]")}>–</td>
+                  <td className={cn(td, "text-[#94a3b8]")}>{r.assumed !== null ? `≈ ${fmt(r.assumed)}` : "–"}</td>
                   <td className={cn(td, "text-xs text-[#64748b]")}>Not logged</td>
                 </tr>
               );
@@ -113,7 +113,7 @@ function WeekDesktop() {
               <td className={cn(td, "text-[#cbd5e1]")}>{fmt(calc.weekly)}</td>
               <td className={cn(td, "text-white")}>{fmt(calc.totalFood)}</td>
               <td className={cn(td, "text-white")}>{fmt(calc.totalBurn)}</td>
-              <td className={cn(td, "font-extrabold text-white")}>{fmt(calc.totalNet)}</td>
+              <td className={cn(td, "font-extrabold text-white")}>{calc.assumed > 0 ? "≈ " : ""}{fmt(calc.totalNet + calc.assumed)}</td>
               <td className={cn(td, "text-[13px] text-[#cbd5e1]")}>{weekLeft(calc.remaining)}</td>
             </tr>
           </tbody>
@@ -122,6 +122,7 @@ function WeekDesktop() {
       <div className="mt-2 flex flex-col gap-3">
         <p className="m-0 text-xs leading-normal text-[#64748b]">
           Dashed rows are upcoming days sharing what's left. Use − / + to move 100 calories; the other upcoming days balance it out. Within 100 counts as on target.
+          {calc.untracked.length > 0 && " A past day with nothing logged counts as an average day (≈)."}
         </p>
         <EvenOut />
       </div>
@@ -171,15 +172,15 @@ function WeekMobile() {
             <div key={r.d} className="grid grid-cols-[1fr_auto] items-center gap-3 rounded-[10px] bg-[#f8fafc] px-3 py-2.5">
               <div>
                 <div className="text-sm font-bold">{r.d}</div>
-                <div className="text-[11px] text-[#64748b]">Not logged · target {fmt(r.target)}</div>
+                <div className="text-[11px] text-[#64748b]">{r.assumed !== null ? "Not logged · counted as an average day" : `Not logged · target ${fmt(r.target)}`}</div>
               </div>
-              <div className="text-[15px] font-bold text-[#94a3b8]">–</div>
+              <div className="text-[15px] font-bold text-[#94a3b8]">{r.assumed !== null ? `≈ ${fmt(r.assumed)}` : "–"}</div>
             </div>
           );
         })}
         <div className="bg-ink flex items-center justify-between rounded-[10px] p-3 text-white">
           <span className="font-bold">Week net</span>
-          <span><b>{fmt(calc.totalNet)}</b> <span className="text-[13px] text-[#cbd5e1]">of {fmt(calc.weekly)}</span></span>
+          <span><b>{calc.assumed > 0 ? "≈ " : ""}{fmt(calc.totalNet + calc.assumed)}</b> <span className="text-[13px] text-[#cbd5e1]">of {fmt(calc.weekly)}</span></span>
         </div>
       </div>
       <p className="m-0 text-[11px] leading-normal text-[#64748b]">
