@@ -9,8 +9,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { addDays, todayInTz } from "../../shared/dates.js";
 import { normalizeState, prune, type State } from "../../shared/model.js";
 
-const STATE_PATH = "allotly/state.json";
-const BACKUP_PREFIX = "allotly/backup-";
+// A separate folder from the old version's files, so a deployment still running
+// the old code never picks up a file in the new format.
+const STATE_PATH = "allotly-v2/state.json";
+const BACKUP_PREFIX = "allotly-v2/backup-";
 const LEGACY_PREFIX = "allotly/state-";
 const KEEP_BACKUPS = 7;
 
