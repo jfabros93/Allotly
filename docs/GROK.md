@@ -9,6 +9,7 @@ One tap opens it: the round button in the middle of the tab bar on a phone, the
 **Ask Coach** button or the `/` key on a computer.
 
 - "2 eggs and toast with a latte" - it estimates each item, logs them, and says what's left.
+- "A Double-Double from In-N-Out" - it searches the web for the published calories and links the source.
 - "Can I fit a bowl of pho?" - it answers and logs nothing.
 - "Undo that" or "the latte was 120" - it removes or corrects that exact entry. Each logged item in the chat also has its own × button.
 - "Yesterday lunch 600" - it goes on yesterday.
