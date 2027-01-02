@@ -15,6 +15,8 @@ One tap opens it: the round button in the middle of the tab bar on a phone, the
 - "Yesterday lunch 600" - it goes on yesterday.
 - "lunch 600" - notes that already have the calories are logged instantly, without calling Grok.
 
+**Voice:** tap the mic and talk. It sends when you stop (or tap Done), and reads the answer aloud; the speaker button turns that off. The recording goes to xAI to be turned into text and Allotly does not keep it.
+
 **Setup:** create a key at console.x.ai, add it to the Vercel project as
 `XAI_API_KEY` (Production and Preview), and redeploy. The xAI API is billed by
 usage. Without the key, the coach still logs notes that include calories and

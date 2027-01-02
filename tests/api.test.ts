@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import stateHandler from "../api/state.js";
 import logHandler from "../api/log.js";
 import summaryHandler from "../api/summary.js";
+import transcribeHandler from "../api/transcribe.js";
 import coachHandler from "../api/coach.js";
 import mcpHandler from "../api/mcp.js";
 import { resetDevStore, mutate, readState } from "../api/_lib/store.js";
@@ -324,5 +325,31 @@ describe("the in-app coach", () => {
     const r = await ask("I had toast");
     expect(r.status).toBe(502);
     expect(r.body.error).toContain("couldn't reach Grok");
+  });
+});
+
+describe("voice notes", () => {
+  const audio = (body: unknown, type = "audio/webm;codecs=opus", auth = true) =>
+    call(transcribeHandler, { method: "POST", headers: { ...(auth ? PASS : {}), "X-Audio-Type": type }, body });
+  it("turns a recording into text, with the file sent last as xAI requires", async () => {
+    process.env.XAI_API_KEY = "xai-test";
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toMatch(/\/v1\/stt$/);
+      const fields = [...(init.body as FormData).entries()];
+      expect(fields.at(-1)![0]).toBe("file");
+      expect((fields.at(-1)![1] as File).name).toBe("note.webm");
+      return new Response(JSON.stringify({ text: " Lunch 600. " }));
+    }));
+    expect((await audio(Buffer.from("abc"))).body).toEqual({ text: "Lunch 600." });
+  });
+  it("refuses strangers, empty audio, odd formats and missing keys, and reports outages", async () => {
+    expect((await audio(Buffer.from("abc"), "audio/webm", false)).status).toBe(401);
+    expect((await audio(Buffer.from("abc"))).status).toBe(422);
+    process.env.XAI_API_KEY = "xai-test";
+    expect((await audio(undefined)).status).toBe(400);
+    expect((await audio(Buffer.from("abc"), "text/html")).status).toBe(415);
+    expect((await audio(Buffer.alloc(4_000_001))).status).toBe(413);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("no", { status: 500 })));
+    expect((await audio(Buffer.from("abc"))).status).toBe(502);
   });
 });

@@ -55,6 +55,8 @@ type Store = {
   leftToday: number;
   /** True when this browser is connected to the server (a passcode is saved). */
   canSync: boolean;
+  /** Speech to text for the coach's microphone. */
+  transcribe: (audio: Blob) => Promise<{ text: string } | { error: string }>;
   askCoach: (messages: CoachMessage[]) => Promise<CoachResult>;
   removeEntries: (ids: string[]) => void;
   clearDay: (d: string) => void;
@@ -296,6 +298,23 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const transcribe = async (audio: Blob): Promise<{ text: string } | { error: string }> => {
+    const passcode = ls.get(PASSCODE_KEY);
+    if (!passcode) return { error: "Voice needs sync turned on. Reload and enter your passcode." };
+    try {
+      const res = await fetch("/api/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Audio-Type": audio.type, "X-Allotly-Passcode": passcode },
+        body: audio,
+      });
+      const data = (await res.json()) as { text?: string; error?: string };
+      if (!res.ok) return { error: data.error ?? "Couldn't turn that into text. Try again, or type it." };
+      return { text: data.text ?? "" };
+    } catch {
+      return { error: "Couldn't reach the server. Check your connection and try again." };
+    }
+  };
+
   const todayDay = dayNameOf(today);
   const leftToday = Math.round(calc.targetFor(todayDay) - (num(logs[todayDay]?.food ?? "") - num(logs[todayDay]?.burn ?? "")));
 
@@ -322,6 +341,7 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
     leftToday,
     canSync: !!ls.get(PASSCODE_KEY),
     askCoach,
+    transcribe,
     updateEntry: (id, patch) => dispatch({ op: "updateEntry", id, patch }),
     restoreEntries: (list) => dispatch({ op: "addEntries", entries: list }),
     removeEntries: (ids) => ids.forEach((id) => dispatch({ op: "deleteEntry", id })),
