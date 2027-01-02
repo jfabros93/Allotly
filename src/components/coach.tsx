@@ -8,7 +8,7 @@ import { parseQuickDay, type ParsedItem } from "../../shared/parse.js";
 import { addDays } from "../../shared/dates.js";
 import { cn } from "@/lib/utils";
 
-type Msg = { id: number; role: "user" | "assistant"; content: string; logged?: CoachLogged[]; removedIds?: string[]; error?: boolean };
+type Msg = { id: number; role: "user" | "assistant"; content: string; logged?: CoachLogged[]; removedIds?: string[]; sources?: string[]; error?: boolean };
 type CoachApi = { open: (text?: string) => void };
 
 const Ctx = createContext<CoachApi | null>(null);
@@ -64,6 +64,36 @@ function LoggedChips({ items, removed, onRemove }: { items: CoachLogged[]; remov
   );
 }
 
+const hostOf = (url: string): string => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } };
+
+/** Where a looked-up number came from. */
+function Sources({ urls }: { urls: string[] }) {
+  const list = urls.filter((u) => /^https?:\/\//.test(u) && hostOf(u));
+  if (list.length === 0) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-3 text-[13px] text-[#475569]">
+      <span>Source:</span>
+      {list.map((u) => (
+        <a key={u} href={u} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-[#4338ca] underline underline-offset-2">{hostOf(u)}</a>
+      ))}
+    </div>
+  );
+}
+
+/** Dots, plus a line of text if the answer is taking a while (usually a web search). */
+function Thinking() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setSlow(true), 4000); return () => clearTimeout(t); }, []);
+  return (
+    <div className="flex justify-start">
+      <div className="flex items-center gap-1 rounded-2xl rounded-bl-md bg-[#f1f5f9] px-4 py-3.5" role="status" aria-label="Coach is thinking">
+        {[0, 1, 2].map((i) => <span key={i} className="size-1.5 animate-bounce rounded-full bg-[#64748b]" style={{ animationDelay: `${i * 120}ms` }} />)}
+        {slow && <span className="ml-2 text-[13px] text-[#475569]">Still working on it…</span>}
+      </div>
+    </div>
+  );
+}
+
 function Bubble({ m, onRemove }: { m: Msg; onRemove: (id: string) => void }) {
   const mine = m.role === "user";
   return (
@@ -77,6 +107,7 @@ function Bubble({ m, onRemove }: { m: Msg; onRemove: (id: string) => void }) {
       >
         {m.content}
         {m.logged && m.logged.length > 0 && <LoggedChips items={m.logged} removed={m.removedIds ?? []} onRemove={onRemove} />}
+        {m.sources && m.sources.length > 0 && <Sources urls={m.sources} />}
       </div>
     </div>
   );
@@ -139,7 +170,7 @@ export function CoachProvider({ children }: { children: ReactNode }) {
     if ("error" in r) push({ role: "assistant", content: r.error, error: true });
     else {
       markRemoved(r.removed);
-      push({ role: "assistant", content: r.reply, logged: r.logged });
+      push({ role: "assistant", content: r.reply, logged: r.logged, sources: r.sources });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, settings.weight, today, leftToday, addItems, askCoach]);
@@ -211,13 +242,7 @@ export function CoachProvider({ children }: { children: ReactNode }) {
               </div>
             )}
             {messages.map((m) => <Bubble key={m.id} m={m} onRemove={removeLogged} />)}
-            {busy && (
-              <div className="flex justify-start">
-                <div className="flex gap-1 rounded-2xl rounded-bl-md bg-[#f1f5f9] px-4 py-3.5" role="status" aria-label="Coach is thinking">
-                  {[0, 1, 2].map((i) => <span key={i} className="size-1.5 animate-bounce rounded-full bg-[#64748b]" style={{ animationDelay: `${i * 120}ms` }} />)}
-                </div>
-              </div>
-            )}
+            {busy && <Thinking />}
             <div ref={endRef} />
           </div>
 

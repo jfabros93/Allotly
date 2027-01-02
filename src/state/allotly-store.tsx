@@ -18,7 +18,7 @@ const POLL_MS = 60_000;
 export type SyncStatus = "saved" | "syncing" | "offline";
 export type CoachMessage = { role: "user" | "assistant"; content: string };
 export type CoachLogged = { id: string; name: string; calories: number; type: "food" | "exercise"; date: string };
-export type CoachResult = { reply: string; logged: CoachLogged[]; removed: string[] } | { error: string; needsKey?: boolean };
+export type CoachResult = { reply: string; logged: CoachLogged[]; removed: string[]; sources: string[] } | { error: string; needsKey?: boolean };
 
 type Store = {
   settings: Settings;
@@ -286,11 +286,11 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json", "X-Allotly-Passcode": passcode },
         body: JSON.stringify({ messages }),
       });
-      const data = (await res.json()) as { reply?: string; logged?: CoachLogged[]; removed?: string[]; error?: string; needsKey?: boolean };
+      const data = (await res.json()) as { reply?: string; logged?: CoachLogged[]; removed?: string[]; sources?: string[]; error?: string; needsKey?: boolean };
       if (!res.ok || !data.reply) return { error: data.error ?? "The coach didn't answer. Try again.", needsKey: data.needsKey };
       // The coach logs on the server; pull the result in.
       await syncRef.current();
-      return { reply: data.reply, logged: data.logged ?? [], removed: data.removed ?? [] };
+      return { reply: data.reply, logged: data.logged ?? [], removed: data.removed ?? [], sources: data.sources ?? [] };
     } catch {
       return { error: "Couldn't reach the coach. Check your connection and try again." };
     }
