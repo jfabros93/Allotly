@@ -1,0 +1,252 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowUp, Sparkles } from "lucide-react";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { useAllotly, type CoachLogged, type CoachMessage } from "@/state/allotly-store";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { fmt, num } from "@/lib/format";
+import { parseQuick } from "../../shared/parse.js";
+import { cn } from "@/lib/utils";
+
+type Msg = { id: number; role: "user" | "assistant"; content: string; logged?: CoachLogged[]; error?: boolean };
+type CoachApi = { open: (text?: string) => void };
+
+const Ctx = createContext<CoachApi | null>(null);
+export function useCoach(): CoachApi {
+  const c = useContext(Ctx);
+  if (!c) throw new Error("useCoach must be used inside <CoachProvider>");
+  return c;
+}
+
+/** Space taken by the on-screen keyboard, so the chat box can sit right above it. */
+function useKeyboardInset(active: boolean): { inset: number; height: number | null } {
+  const [v, setV] = useState<{ inset: number; height: number | null }>({ inset: 0, height: null });
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!active || !vv) { setV({ inset: 0, height: null }); return; }
+    const update = () => setV({ inset: Math.max(0, window.innerHeight - vv.height - vv.offsetTop), height: vv.height });
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => { vv.removeEventListener("resize", update); vv.removeEventListener("scroll", update); };
+  }, [active]);
+  return v;
+}
+
+const STORE_KEY = "allotly-coach";
+const SUGGESTIONS = ["How much do I have left today?", "What can I eat for about 500 calories?", "Undo the last thing you logged"];
+
+/** Today's conversation only: a new day starts with a clean chat. */
+const loadChat = (today: string): Msg[] => {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(STORE_KEY) ?? "null") as { day?: string; messages?: Msg[] } | null;
+    return raw?.day === today && Array.isArray(raw.messages) ? raw.messages : [];
+  } catch { return []; }
+};
+
+function LoggedChips({ items }: { items: CoachLogged[] }) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {items.map((l) => (
+        <span key={l.id} className={cn("rounded-full px-2.5 py-1 text-xs font-medium", l.type === "exercise" ? "bg-[#dcfce7] text-[#166534]" : "bg-[#ede9fe] text-[#5b21b6]")}>
+          {l.name} {l.type === "exercise" ? "−" : ""}{fmt(l.calories)}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function Bubble({ m }: { m: Msg }) {
+  const mine = m.role === "user";
+  return (
+    <div className={cn("flex", mine ? "justify-end" : "justify-start")}>
+      <div
+        className={cn(
+          "max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-snug whitespace-pre-wrap",
+          mine ? "bg-brand rounded-br-md text-white" : "rounded-bl-md bg-[#f1f5f9] text-[#0f172a]",
+          m.error && "bg-[#fef2f2] text-[#991b1b]",
+        )}
+      >
+        {m.content}
+        {m.logged && m.logged.length > 0 && <LoggedChips items={m.logged} />}
+      </div>
+    </div>
+  );
+}
+
+export function CoachProvider({ children }: { children: ReactNode }) {
+  const { today, leftToday, settings, addItems, askCoach } = useAllotly();
+  const isMobile = useIsMobile();
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState<Msg[]>(() => loadChat(today));
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const nextId = useRef(Date.now());
+  const inputRef = useRef<HTMLInputElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const kb = useKeyboardInset(open && isMobile);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+
+  useEffect(() => {
+    try { window.localStorage.setItem(STORE_KEY, JSON.stringify({ day: today, messages: messages.slice(-40) })); } catch { /* storage unavailable */ }
+  }, [messages, today]);
+  // A new day: yesterday's chat no longer describes today's budget.
+  useEffect(() => { setMessages(loadChat(today)); }, [today]);
+  useEffect(() => { if (open) endRef.current?.scrollIntoView({ block: "end" }); }, [messages, busy, open]);
+
+  const push = (m: Omit<Msg, "id">) => setMessages((prev) => [...prev, { ...m, id: nextId.current++ }]);
+
+  const send = useCallback(async (raw: string) => {
+    const content = raw.trim();
+    if (!content || busy) return;
+    setText("");
+    push({ role: "user", content });
+
+    // Notes that already carry the calories ("lunch 600") are logged on the spot, no AI needed.
+    const quick = parseQuick(content, num(settings.weight));
+    if (quick) {
+      const ids = addItems(quick, today);
+      const net = quick.reduce((n, i) => n + (i.type === "exercise" ? -i.calories : i.calories), 0);
+      const left = leftToday - net;
+      push({
+        role: "assistant",
+        content: `Logged. ${left >= 0 ? `${fmt(left)} left today.` : `${fmt(-left)} over today's target.`}`,
+        logged: quick.map((i, n) => ({ id: ids[n] ?? String(n), name: i.name, calories: i.calories, type: i.type, date: today })),
+      });
+      return;
+    }
+
+    setBusy(true);
+    const history: CoachMessage[] = [...messagesRef.current.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.content })), { role: "user" as const, content }].slice(-12);
+    const r = await askCoach(history);
+    setBusy(false);
+    if ("error" in r) push({ role: "assistant", content: r.error, error: true });
+    else push({ role: "assistant", content: r.reply, logged: r.logged });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, settings.weight, today, leftToday, addItems, askCoach]);
+
+  const api = useMemo<CoachApi>(() => ({
+    open: (initial) => {
+      setOpen(true);
+      if (initial?.trim()) void send(initial);
+    },
+  }), [send]);
+
+  // "/" opens the coach from anywhere, unless you're already typing somewhere.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      e.preventDefault();
+      setOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const submit = (e: FormEvent) => { e.preventDefault(); void send(text); };
+
+  return (
+    <Ctx.Provider value={api}>
+      {children}
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetContent
+          side={isMobile ? "bottom" : "right"}
+          onOpenAutoFocus={(e) => { e.preventDefault(); inputRef.current?.focus(); }}
+          style={isMobile && kb.height ? { bottom: kb.inset, height: Math.round(kb.height * (kb.inset > 0 ? 0.96 : 0.88)) } : undefined}
+          className={cn("flex flex-col gap-0 p-0 font-sans", isMobile ? "h-[88dvh] rounded-t-[20px]" : "w-[440px] sm:max-w-[440px]")}
+        >
+          <SheetHeader className="border-b border-[#e5e7eb] px-4 py-3.5">
+            <SheetTitle className="flex items-center gap-2 text-base">
+              <span className="bg-brand flex size-7 items-center justify-center rounded-lg text-white"><Sparkles className="size-4" /></span>
+              Coach
+            </SheetTitle>
+            <SheetDescription className="text-[13px] text-[#475569]">
+              {leftToday >= 0 ? `${fmt(leftToday)} calories left today` : `${fmt(-leftToday)} over today's target`}
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-4" aria-live="polite">
+            {messages.length === 0 && (
+              <div className="my-auto flex flex-col gap-3 text-center">
+                <div className="text-lg font-bold text-[#0f172a]">What did you eat?</div>
+                <div className="text-sm leading-normal text-[#475569]">
+                  Say it however you like. I'll work out the calories and log it. You can also ask about a food before you eat it.
+                </div>
+                <div className="mt-1 flex flex-col gap-2">
+                  {SUGGESTIONS.map((s) => (
+                    <button key={s} type="button" onClick={() => void send(s)} className="min-h-11 rounded-xl border border-[#e2e8f0] bg-white px-3 text-sm text-[#0f172a]">
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {messages.map((m) => <Bubble key={m.id} m={m} />)}
+            {busy && (
+              <div className="flex justify-start">
+                <div className="flex gap-1 rounded-2xl rounded-bl-md bg-[#f1f5f9] px-4 py-3.5" role="status" aria-label="Coach is thinking">
+                  {[0, 1, 2].map((i) => <span key={i} className="size-1.5 animate-bounce rounded-full bg-[#64748b]" style={{ animationDelay: `${i * 120}ms` }} />)}
+                </div>
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+
+          <form onSubmit={submit} className="border-t border-[#e5e7eb] bg-white px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
+            <div className="flex items-center gap-2 rounded-[14px] border border-[#cbd5e1] bg-white py-1 pr-1 pl-3.5 focus-within:ring-2 focus-within:ring-[#7c3aed]/40">
+              <input
+                ref={inputRef}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="2 eggs and toast, a latte…"
+                aria-label="Message the coach"
+                autoComplete="off"
+                enterKeyHint="send"
+                className="min-w-0 flex-1 border-none bg-transparent py-2.5 font-[inherit] text-base text-[#0f172a] outline-none"
+              />
+              <button type="submit" disabled={busy || !text.trim()} aria-label="Send" className="bg-brand flex size-11 shrink-0 items-center justify-center rounded-[11px] border-none text-white disabled:opacity-40">
+                <ArrowUp className="size-[18px]" />
+              </button>
+            </div>
+          </form>
+        </SheetContent>
+      </Sheet>
+    </Ctx.Provider>
+  );
+}
+
+/** Looks like a text box; one tap opens the coach with the keyboard up. */
+export function CoachLauncher({ className }: { className?: string }) {
+  const { open } = useCoach();
+  return (
+    <button
+      type="button"
+      onClick={() => open()}
+      className={cn("flex min-h-14 w-full items-center gap-3 rounded-2xl border border-[#ddd6fe] bg-white px-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)]", className)}
+    >
+      <span className="bg-brand flex size-9 shrink-0 items-center justify-center rounded-[10px] text-white"><Sparkles className="size-[18px]" /></span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-[15px] font-semibold text-[#0f172a]">What did you eat?</span>
+        <span className="truncate text-xs text-[#64748b]">Tell the coach. It finds the calories and logs it.</span>
+      </span>
+      <span className="hidden rounded-md border border-[#e2e8f0] px-1.5 py-0.5 text-[11px] text-[#64748b] md:inline">/</span>
+    </button>
+  );
+}
+
+/** Desktop: always-there button in the corner. */
+export function CoachFab() {
+  const { open } = useCoach();
+  return (
+    <button
+      type="button"
+      onClick={() => open()}
+      className="bg-brand fixed right-6 bottom-6 z-20 flex h-14 items-center gap-2 rounded-full border-none px-5 text-[15px] font-semibold text-white shadow-[0_8px_24px_rgba(91,33,182,0.35)]"
+    >
+      <Sparkles className="size-5" />
+      Ask Coach
+    </button>
+  );
+}
