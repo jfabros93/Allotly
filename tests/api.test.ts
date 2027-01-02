@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import stateHandler from "../api/state.js";
 import logHandler from "../api/log.js";
 import summaryHandler from "../api/summary.js";
+import transcribeHandler from "../api/transcribe.js";
 import coachHandler from "../api/coach.js";
 import mcpHandler from "../api/mcp.js";
 import { resetDevStore, mutate, readState } from "../api/_lib/store.js";
@@ -224,7 +225,7 @@ describe("the in-app coach", () => {
     expect(sent[0].input[0].content).toContain("calories left today");
     expect(sent[0].input.at(-1)).toEqual({ role: "user", content: "I had a chicken burrito and a coke" });
     expect(sent[0].tools.map((t: any) => t.name)).toContain("log_food");
-    expect(sent[0].tools.every((t: any) => t.type === "function" && t.parameters.type === "object")).toBe(true);
+    expect(sent[0].tools.filter((t: any) => t.type !== "web_search").every((t: any) => t.type === "function" && t.parameters.type === "object")).toBe(true);
     // Second request: the tool result, tied to the first response.
     expect(sent[1].previous_response_id).toBe("resp_1");
     expect(sent[1].input[0]).toMatchObject({ type: "function_call_output", call_id: "call_1" });
@@ -264,8 +265,42 @@ describe("the in-app coach", () => {
     process.env.XAI_API_KEY = "xai-test";
     vi.stubGlobal("fetch", vi.fn(async () => reply({ id: "r", output_text: "A glazed donut is about 250 calories. You have room for it." })));
     const r = await ask("can I fit a donut?", [{ role: "user", content: "hi" }, { role: "assistant", content: "Hi." }]);
-    expect(r.body).toEqual({ reply: "A glazed donut is about 250 calories. You have room for it.", logged: [], removed: [] });
+    expect(r.body).toEqual({ reply: "A glazed donut is about 250 calories. You have room for it.", logged: [], removed: [], searched: false, sources: [] });
     expect((await readState()).entries).toHaveLength(0);
+  });
+
+  it("looks up a restaurant item, logs it, and passes on the source", async () => {
+    process.env.XAI_API_KEY = "xai-test";
+    const sent: any[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_u: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)));
+      if (sent.length === 1) return reply({ id: "r1", output: [{ type: "web_search_call" }, { type: "function_call", call_id: "c1", name: "log_food", arguments: JSON.stringify({ items: [{ name: "Double-Double", calories: 610 }] }) }] });
+      return reply({ id: "r2", output: [{ type: "message", content: [{ type: "output_text", text: "Logged a Double-Double at 610, per In-N-Out [[1]](https://www.example.com/nutrition). You have room for dinner.", annotations: [{ type: "url_citation", url: "https://www.example.com/nutrition" }] }] }] });
+    }));
+    const r = await ask("I had a Double-Double from In-N-Out");
+    expect(sent.every((b) => b.tools.some((t: any) => t.type === "web_search") && b.max_turns === 3)).toBe(true);
+    expect(r.body).toMatchObject({ reply: "Logged a Double-Double at 610, per In-N-Out. You have room for dinner.", searched: true, sources: ["https://www.example.com/nutrition"] });
+    expect((await readState()).entries).toHaveLength(1);
+  });
+
+  it("keeps working, and logs only once, if search is refused or switched off", async () => {
+    process.env.XAI_API_KEY = "xai-test";
+    const sent: any[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_u: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      sent.push(body);
+      if (body.tools.some((t: any) => t.type === "web_search")) return new Response("unsupported tool", { status: 400 });
+      if (body.input[0].role === "system") return reply({ id: "r1", output: [{ type: "function_call", call_id: "c1", name: "log_food", arguments: JSON.stringify({ items: [{ name: "Toast", calories: 150 }] }) }] });
+      return reply({ id: "r2", output_text: "Logged toast." });
+    }));
+    const r = await ask("I had toast");
+    expect(r.status).toBe(200);
+    expect(sent).toHaveLength(3); // refused once, then not tried again
+    expect((await readState()).entries).toHaveLength(1);
+    sent.length = 0;
+    process.env.COACH_WEB_SEARCH = "off";
+    try { await ask("more toast"); } finally { delete process.env.COACH_WEB_SEARCH; }
+    expect(sent.some((b) => b.tools.some((t: any) => t.type === "web_search"))).toBe(false);
   });
 
   it("tells the model when a tool call was bad, and never loops forever", async () => {
@@ -290,5 +325,31 @@ describe("the in-app coach", () => {
     const r = await ask("I had toast");
     expect(r.status).toBe(502);
     expect(r.body.error).toContain("couldn't reach Grok");
+  });
+});
+
+describe("voice notes", () => {
+  const audio = (body: unknown, type = "audio/webm;codecs=opus", auth = true) =>
+    call(transcribeHandler, { method: "POST", headers: { ...(auth ? PASS : {}), "X-Audio-Type": type }, body });
+  it("turns a recording into text, with the file sent last as xAI requires", async () => {
+    process.env.XAI_API_KEY = "xai-test";
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toMatch(/\/v1\/stt$/);
+      const fields = [...(init.body as FormData).entries()];
+      expect(fields.at(-1)![0]).toBe("file");
+      expect((fields.at(-1)![1] as File).name).toBe("note.webm");
+      return new Response(JSON.stringify({ text: " Lunch 600. " }));
+    }));
+    expect((await audio(Buffer.from("abc"))).body).toEqual({ text: "Lunch 600." });
+  });
+  it("refuses strangers, empty audio, odd formats and missing keys, and reports outages", async () => {
+    expect((await audio(Buffer.from("abc"), "audio/webm", false)).status).toBe(401);
+    expect((await audio(Buffer.from("abc"))).status).toBe(422);
+    process.env.XAI_API_KEY = "xai-test";
+    expect((await audio(undefined)).status).toBe(400);
+    expect((await audio(Buffer.from("abc"), "text/html")).status).toBe(415);
+    expect((await audio(Buffer.alloc(4_000_001))).status).toBe(413);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("no", { status: 500 })));
+    expect((await audio(Buffer.from("abc"))).status).toBe(502);
   });
 });

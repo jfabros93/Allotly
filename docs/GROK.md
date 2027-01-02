@@ -9,10 +9,13 @@ One tap opens it: the round button in the middle of the tab bar on a phone, the
 **Ask Coach** button or the `/` key on a computer.
 
 - "2 eggs and toast with a latte" - it estimates each item, logs them, and says what's left.
+- "A Double-Double from In-N-Out" - it searches the web for the published calories and links the source.
 - "Can I fit a bowl of pho?" - it answers and logs nothing.
 - "Undo that" or "the latte was 120" - it removes or corrects that exact entry. Each logged item in the chat also has its own × button.
 - "Yesterday lunch 600" - it goes on yesterday.
 - "lunch 600" - notes that already have the calories are logged instantly, without calling Grok.
+
+**Voice:** tap the mic and talk. It sends when you stop (or tap Done), and reads the answer aloud; the speaker button turns that off. The recording goes to xAI to be turned into text and Allotly does not keep it.
 
 **Setup:** create a key at console.x.ai, add it to the Vercel project as
 `XAI_API_KEY` (Production and Preview), and redeploy. The xAI API is billed by

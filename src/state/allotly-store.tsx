@@ -18,7 +18,7 @@ const POLL_MS = 60_000;
 export type SyncStatus = "saved" | "syncing" | "offline";
 export type CoachMessage = { role: "user" | "assistant"; content: string };
 export type CoachLogged = { id: string; name: string; calories: number; type: "food" | "exercise"; date: string };
-export type CoachResult = { reply: string; logged: CoachLogged[]; removed: string[] } | { error: string; needsKey?: boolean };
+export type CoachResult = { reply: string; logged: CoachLogged[]; removed: string[]; sources: string[] } | { error: string; needsKey?: boolean };
 
 type Store = {
   settings: Settings;
@@ -55,6 +55,8 @@ type Store = {
   leftToday: number;
   /** True when this browser is connected to the server (a passcode is saved). */
   canSync: boolean;
+  /** Speech to text for the coach's microphone. */
+  transcribe: (audio: Blob) => Promise<{ text: string } | { error: string }>;
   askCoach: (messages: CoachMessage[]) => Promise<CoachResult>;
   removeEntries: (ids: string[]) => void;
   clearDay: (d: string) => void;
@@ -286,13 +288,30 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json", "X-Allotly-Passcode": passcode },
         body: JSON.stringify({ messages }),
       });
-      const data = (await res.json()) as { reply?: string; logged?: CoachLogged[]; removed?: string[]; error?: string; needsKey?: boolean };
+      const data = (await res.json()) as { reply?: string; logged?: CoachLogged[]; removed?: string[]; sources?: string[]; error?: string; needsKey?: boolean };
       if (!res.ok || !data.reply) return { error: data.error ?? "The coach didn't answer. Try again.", needsKey: data.needsKey };
       // The coach logs on the server; pull the result in.
       await syncRef.current();
-      return { reply: data.reply, logged: data.logged ?? [], removed: data.removed ?? [] };
+      return { reply: data.reply, logged: data.logged ?? [], removed: data.removed ?? [], sources: data.sources ?? [] };
     } catch {
       return { error: "Couldn't reach the coach. Check your connection and try again." };
+    }
+  };
+
+  const transcribe = async (audio: Blob): Promise<{ text: string } | { error: string }> => {
+    const passcode = ls.get(PASSCODE_KEY);
+    if (!passcode) return { error: "Voice needs sync turned on. Reload and enter your passcode." };
+    try {
+      const res = await fetch("/api/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Audio-Type": audio.type, "X-Allotly-Passcode": passcode },
+        body: audio,
+      });
+      const data = (await res.json()) as { text?: string; error?: string };
+      if (!res.ok) return { error: data.error ?? "Couldn't turn that into text. Try again, or type it." };
+      return { text: data.text ?? "" };
+    } catch {
+      return { error: "Couldn't reach the server. Check your connection and try again." };
     }
   };
 
@@ -322,6 +341,7 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
     leftToday,
     canSync: !!ls.get(PASSCODE_KEY),
     askCoach,
+    transcribe,
     updateEntry: (id, patch) => dispatch({ op: "updateEntry", id, patch }),
     restoreEntries: (list) => dispatch({ op: "addEntries", entries: list }),
     removeEntries: (ids) => ids.forEach((id) => dispatch({ op: "deleteEntry", id })),

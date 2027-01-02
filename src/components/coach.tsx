@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowUp, Sparkles, X } from "lucide-react";
+import { ArrowUp, Mic, Sparkles, Volume2, VolumeX, X } from "lucide-react";
+import { canRecord, speak, stopSpeaking, unlockSpeech, useRecorder } from "@/hooks/use-voice";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useAllotly, type CoachLogged, type CoachMessage } from "@/state/allotly-store";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -8,8 +9,8 @@ import { parseQuickDay, type ParsedItem } from "../../shared/parse.js";
 import { addDays } from "../../shared/dates.js";
 import { cn } from "@/lib/utils";
 
-type Msg = { id: number; role: "user" | "assistant"; content: string; logged?: CoachLogged[]; removedIds?: string[]; error?: boolean };
-type CoachApi = { open: (text?: string) => void };
+type Msg = { id: number; role: "user" | "assistant"; content: string; logged?: CoachLogged[]; removedIds?: string[]; sources?: string[]; error?: boolean };
+type CoachApi = { open: (text?: string) => void; talk: () => void };
 
 const Ctx = createContext<CoachApi | null>(null);
 export function useCoach(): CoachApi {
@@ -34,6 +35,8 @@ function useKeyboardInset(active: boolean): { inset: number; height: number | nu
 }
 
 const STORE_KEY = "allotly-coach";
+const MUTE_KEY = "allotly-coach-muted";
+const readMuted = (): boolean => { try { return window.localStorage.getItem(MUTE_KEY) === "1"; } catch { return false; } };
 const SUGGESTIONS = ["How much do I have left today?", "What can I eat for about 500 calories?"];
 
 /** Today's conversation only: a new day starts with a clean chat. */
@@ -64,6 +67,36 @@ function LoggedChips({ items, removed, onRemove }: { items: CoachLogged[]; remov
   );
 }
 
+const hostOf = (url: string): string => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } };
+
+/** Where a looked-up number came from. */
+function Sources({ urls }: { urls: string[] }) {
+  const list = urls.filter((u) => /^https?:\/\//.test(u) && hostOf(u));
+  if (list.length === 0) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-3 text-[13px] text-[#475569]">
+      <span>Source:</span>
+      {list.map((u) => (
+        <a key={u} href={u} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-[#4338ca] underline underline-offset-2">{hostOf(u)}</a>
+      ))}
+    </div>
+  );
+}
+
+/** Dots, plus a line of text if the answer is taking a while (usually a web search). */
+function Thinking() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setSlow(true), 4000); return () => clearTimeout(t); }, []);
+  return (
+    <div className="flex justify-start">
+      <div className="flex items-center gap-1 rounded-2xl rounded-bl-md bg-[#f1f5f9] px-4 py-3.5" role="status" aria-label="Coach is thinking">
+        {[0, 1, 2].map((i) => <span key={i} className="size-1.5 animate-bounce rounded-full bg-[#64748b]" style={{ animationDelay: `${i * 120}ms` }} />)}
+        {slow && <span className="ml-2 text-[13px] text-[#475569]">Still working on it…</span>}
+      </div>
+    </div>
+  );
+}
+
 function Bubble({ m, onRemove }: { m: Msg; onRemove: (id: string) => void }) {
   const mine = m.role === "user";
   return (
@@ -77,18 +110,26 @@ function Bubble({ m, onRemove }: { m: Msg; onRemove: (id: string) => void }) {
       >
         {m.content}
         {m.logged && m.logged.length > 0 && <LoggedChips items={m.logged} removed={m.removedIds ?? []} onRemove={onRemove} />}
+        {m.sources && m.sources.length > 0 && <Sources urls={m.sources} />}
       </div>
     </div>
   );
 }
 
 export function CoachProvider({ children }: { children: ReactNode }) {
-  const { today, leftToday, settings, addItems, askCoach, removeEntries, usuals } = useAllotly();
+  const { today, leftToday, settings, addItems, askCoach, removeEntries, usuals, transcribe } = useAllotly();
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<Msg[]>(() => loadChat(today));
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [muted, setMuted] = useState(readMuted);
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const openRef = useRef(open);
+  openRef.current = open;
+  /** Opened by the mic: leave the keyboard down. */
+  const byVoice = useRef(false);
   const nextId = useRef(Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -111,18 +152,23 @@ export function CoachProvider({ children }: { children: ReactNode }) {
   const removeLogged = (id: string) => { removeEntries([id]); markRemoved([id]); };
 
   /** Log items whose calories are already known, and say so in the chat. */
-  const logNow = (items: ParsedItem[], when: "today" | "yesterday") => {
+  const logNow = (items: ParsedItem[], when: "today" | "yesterday"): string => {
     const onDate = when === "yesterday" ? addDays(today, -1) : today;
     const ids = addItems(items, onDate);
     const left = leftToday - items.reduce((n, i) => n + (i.type === "exercise" ? -i.calories : i.calories), 0);
+    const content = when === "yesterday" ? "Logged for yesterday." : `Logged. ${left >= 0 ? `${fmt(left)} left today.` : `${fmt(-left)} over today's target.`}`;
     push({
       role: "assistant",
-      content: when === "yesterday" ? "Logged for yesterday." : `Logged. ${left >= 0 ? `${fmt(left)} left today.` : `${fmt(-left)} over today's target.`}`,
+      content,
       logged: items.map((i, n) => ({ id: ids[n] ?? String(n), name: i.name, calories: i.calories, type: i.type, date: onDate })),
     });
+    return content;
   };
 
-  const send = useCallback(async (raw: string) => {
+  /** Read an answer aloud, but only if it was asked by voice and the chat is still open. */
+  const sayIf = (spoken: boolean, line: string) => { if (spoken && !mutedRef.current && openRef.current) speak(line); };
+
+  const send = useCallback(async (raw: string, spoken = false) => {
     const content = raw.trim();
     if (!content || busy) return;
     setText("");
@@ -130,21 +176,60 @@ export function CoachProvider({ children }: { children: ReactNode }) {
 
     // Notes that already carry the calories ("lunch 600") are logged on the spot, no AI needed.
     const quick = parseQuickDay(content, num(settings.weight));
-    if (quick) { logNow(quick.items, quick.day); return; }
+    if (quick) { sayIf(spoken, logNow(quick.items, quick.day)); return; }
 
     setBusy(true);
     const history: CoachMessage[] = [...messagesRef.current.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.logged?.length ? `${m.content} (${m.logged.map((l) => `${l.name} ${l.calories}`).join(", ")})` : m.content })), { role: "user" as const, content }].slice(-12);
     const r = await askCoach(history);
     setBusy(false);
-    if ("error" in r) push({ role: "assistant", content: r.error, error: true });
-    else {
+    if ("error" in r) {
+      push({ role: "assistant", content: r.error, error: true });
+      sayIf(spoken, r.error);
+    } else {
       markRemoved(r.removed);
-      push({ role: "assistant", content: r.reply, logged: r.logged });
+      push({ role: "assistant", content: r.reply, logged: r.logged, sources: r.sources });
+      sayIf(spoken, r.reply);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, settings.weight, today, leftToday, addItems, askCoach]);
 
+  const [hearing, setHearing] = useState(false);
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const problem = (content: string) => push({ role: "assistant", content, error: true });
+  const rec = useRecorder(async (audio) => {
+    setHearing(true);
+    const r = await transcribe(audio);
+    setHearing(false);
+    if (!openRef.current) return; // closed while it was working: don't log behind their back
+    if ("error" in r) { problem(r.error); return; }
+    const said = r.text.replace(/[.!\s]+$/, "");
+    if (!said) problem("I didn't catch that. Tap the mic and try again.");
+    else void sendRef.current(said, true);
+  }, problem);
+
+  const talk = () => {
+    if (busy || hearing || rec.recording) return;
+    stopSpeaking();
+    if (!mutedRef.current) unlockSpeech();
+    inputRef.current?.blur();
+    void rec.start();
+  };
+  const talkRef = useRef(talk);
+  talkRef.current = talk;
+  const changeOpen = (o: boolean) => {
+    setOpen(o);
+    if (!o) { byVoice.current = false; rec.cancel(); stopSpeaking(); }
+  };
+  const toggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    if (next) stopSpeaking();
+    try { window.localStorage.setItem(MUTE_KEY, next ? "1" : "0"); } catch { /* storage unavailable */ }
+  };
+
   const api = useMemo<CoachApi>(() => ({
+    talk: () => { byVoice.current = true; setOpen(true); talkRef.current(); },
     open: (initial) => {
       setOpen(true);
       if (initial?.trim()) void send(initial);
@@ -169,10 +254,10 @@ export function CoachProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={api}>
       {children}
-      <Sheet open={open} onOpenChange={setOpen}>
+      <Sheet open={open} onOpenChange={changeOpen}>
         <SheetContent
           side={isMobile ? "bottom" : "right"}
-          onOpenAutoFocus={(e) => { e.preventDefault(); inputRef.current?.focus(); }}
+          onOpenAutoFocus={(e) => { e.preventDefault(); if (!byVoice.current) inputRef.current?.focus(); }}
           style={isMobile && kb.height ? { bottom: kb.inset, height: Math.round(kb.height * (kb.inset > 0 ? 0.96 : 0.88)) } : undefined}
           className={cn("flex flex-col gap-0 p-0 font-sans", isMobile ? "h-[88dvh] rounded-t-[20px]" : "w-[440px] sm:max-w-[440px]")}
         >
@@ -180,6 +265,11 @@ export function CoachProvider({ children }: { children: ReactNode }) {
             <SheetTitle className="flex items-center gap-2 text-base">
               <span className="bg-brand flex size-7 items-center justify-center rounded-lg text-white"><Sparkles className="size-4" /></span>
               Coach
+              {canRecord() && (
+                <button type="button" onClick={toggleMute} aria-pressed={!muted} aria-label={muted ? "Read answers aloud" : "Stop reading answers aloud"} className="mr-8 -my-2 ml-auto flex size-11 items-center justify-center border-none bg-transparent text-[#475569]">
+                  {muted ? <VolumeX className="size-[18px]" /> : <Volume2 className="size-[18px]" />}
+                </button>
+              )}
             </SheetTitle>
             <SheetDescription className="text-[13px] text-[#475569]">
               {leftToday >= 0 ? `${fmt(leftToday)} calories left today` : `${fmt(-leftToday)} over today's target`}
@@ -191,7 +281,7 @@ export function CoachProvider({ children }: { children: ReactNode }) {
               <div className="my-auto flex flex-col gap-3 text-center">
                 <div className="text-lg font-bold text-[#0f172a]">What did you eat?</div>
                 <div className="text-sm leading-normal text-[#475569]">
-                  Say it however you like. I'll work out the calories and log it. You can also ask about a food before you eat it.
+                  Type it or tap the mic and say it. I'll work out the calories and log it. You can also ask about a food before you eat it.
                 </div>
                 <div className="mt-1 text-xs text-[#64748b]">Your usuals</div>
                 <div className="flex flex-wrap justify-center gap-2">
@@ -211,17 +301,21 @@ export function CoachProvider({ children }: { children: ReactNode }) {
               </div>
             )}
             {messages.map((m) => <Bubble key={m.id} m={m} onRemove={removeLogged} />)}
-            {busy && (
-              <div className="flex justify-start">
-                <div className="flex gap-1 rounded-2xl rounded-bl-md bg-[#f1f5f9] px-4 py-3.5" role="status" aria-label="Coach is thinking">
-                  {[0, 1, 2].map((i) => <span key={i} className="size-1.5 animate-bounce rounded-full bg-[#64748b]" style={{ animationDelay: `${i * 120}ms` }} />)}
-                </div>
-              </div>
-            )}
+            {(busy || hearing) && <Thinking />}
             <div ref={endRef} />
           </div>
 
           <form onSubmit={submit} className="border-t border-[#e5e7eb] bg-white px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
+            {rec.recording ? (
+              <div className="flex items-center gap-2" role="status">
+                <button type="button" onClick={rec.cancel} className="min-h-[54px] rounded-[14px] border border-[#cbd5e1] bg-white px-4 text-sm text-[#334155]">Cancel</button>
+                <div className="flex min-h-[54px] min-w-0 flex-1 items-center gap-2.5 rounded-[14px] bg-[#f5f3ff] px-3.5 text-sm font-medium text-[#5b21b6]">
+                  <span className="bg-brand size-3 shrink-0 rounded-full transition-transform duration-75" style={{ transform: `scale(${1 + rec.level})` }} />
+                  Listening…
+                </div>
+                <button type="button" onClick={rec.finish} className="bg-brand min-h-[54px] rounded-[14px] border-none px-5 text-sm font-semibold text-white">Done</button>
+              </div>
+            ) : (
             <div className="flex items-center gap-2 rounded-[14px] border border-[#cbd5e1] bg-white py-1 pr-1 pl-3.5 focus-within:ring-2 focus-within:ring-[#7c3aed]/40">
               <input
                 ref={inputRef}
@@ -233,10 +327,17 @@ export function CoachProvider({ children }: { children: ReactNode }) {
                 enterKeyHint="send"
                 className="min-w-0 flex-1 border-none bg-transparent py-2.5 font-[inherit] text-base text-[#0f172a] outline-none"
               />
-              <button type="submit" disabled={busy || !text.trim()} aria-label="Send" className="bg-brand flex size-11 shrink-0 items-center justify-center rounded-[11px] border-none text-white disabled:opacity-40">
-                <ArrowUp className="size-[18px]" />
-              </button>
+              {!text.trim() && canRecord() ? (
+                <button type="button" onClick={talk} disabled={busy || hearing} aria-label="Talk to the coach" className="bg-brand flex size-11 shrink-0 items-center justify-center rounded-[11px] border-none text-white disabled:opacity-40">
+                  <Mic className="size-[18px]" />
+                </button>
+              ) : (
+                <button type="submit" disabled={busy || hearing || !text.trim()} aria-label="Send" className="bg-brand flex size-11 shrink-0 items-center justify-center rounded-[11px] border-none text-white disabled:opacity-40">
+                  <ArrowUp className="size-[18px]" />
+                </button>
+              )}
             </div>
+            )}
           </form>
         </SheetContent>
       </Sheet>
@@ -244,22 +345,24 @@ export function CoachProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** Looks like a text box; one tap opens the coach with the keyboard up. */
+/** One tap to type, or one tap on the mic to start talking. */
 export function CoachLauncher({ className }: { className?: string }) {
-  const { open } = useCoach();
+  const { open, talk } = useCoach();
   return (
-    <button
-      type="button"
-      onClick={() => open()}
-      className={cn("flex min-h-14 w-full items-center gap-3 rounded-2xl border border-[#ddd6fe] bg-white px-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)]", className)}
-    >
-      <span className="bg-brand flex size-9 shrink-0 items-center justify-center rounded-[10px] text-white"><Sparkles className="size-[18px]" /></span>
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-[15px] font-semibold text-[#0f172a]">What did you eat?</span>
-        <span className="truncate text-xs text-[#64748b]">Tell the coach. It finds the calories and logs it.</span>
-      </span>
-      <span className="hidden rounded-md border border-[#e2e8f0] px-1.5 py-0.5 text-[11px] text-[#64748b] md:inline">/</span>
-    </button>
+    <div className={cn("flex min-h-14 w-full items-center rounded-2xl border border-[#ddd6fe] bg-white pr-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)]", className)}>
+      <button type="button" onClick={() => open()} className="flex min-h-14 min-w-0 flex-1 items-center gap-3 border-none bg-transparent pl-4 text-left">
+        <span className="bg-brand flex size-9 shrink-0 items-center justify-center rounded-[10px] text-white"><Sparkles className="size-[18px]" /></span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-[15px] font-semibold text-[#0f172a]">What did you eat?</span>
+          <span className="truncate text-xs text-[#64748b]">The coach finds the calories and logs it.</span>
+        </span>
+      </button>
+      {canRecord() && (
+        <button type="button" onClick={talk} aria-label="Talk to the coach" className="flex size-11 shrink-0 items-center justify-center rounded-[11px] border-none bg-[#f5f3ff] text-[#5b21b6]">
+          <Mic className="size-5" />
+        </button>
+      )}
+    </div>
   );
 }
 

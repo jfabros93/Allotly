@@ -9,7 +9,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 process.env.ALLOTLY_PASSCODE ||= "dev";
 if (!process.env.BLOB_READ_WRITE_TOKEN) process.env.ALLOTLY_DEV_FILE ||= ".allotly-dev.json";
 
-const routes = ["state", "log", "summary", "mcp", "coach"];
+const routes = ["state", "log", "summary", "mcp", "coach", "transcribe"];
 const port = Number(process.env.PORT || 3001);
 
 createServer(async (req, res) => {
@@ -18,9 +18,11 @@ createServer(async (req, res) => {
   if (!routes.includes(name)) { res.writeHead(404).end("Not found"); return; }
   const chunks: Buffer[] = [];
   for await (const c of req) chunks.push(c as Buffer);
-  const text = Buffer.concat(chunks).toString("utf-8");
+  const raw = Buffer.concat(chunks);
+  const text = raw.toString("utf-8");
   let body: unknown;
-  try { body = text ? JSON.parse(text) : undefined; } catch { body = text; }
+  if (req.headers["content-type"] === "application/octet-stream") body = raw;
+  else try { body = text ? JSON.parse(text) : undefined; } catch { body = text; }
   const vreq = Object.assign(req, { body, query: Object.fromEntries(url.searchParams) }) as unknown as VercelRequest;
   const vres = Object.assign(res, {
     status(code: number) { res.statusCode = code; return vres; },
