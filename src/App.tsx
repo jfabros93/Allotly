@@ -6,6 +6,7 @@ import { DesktopDashboard } from "@/layouts/desktop-dashboard";
 import { MobileTabs } from "@/layouts/mobile-tabs";
 import { inputCls } from "@/components/brand";
 import { CoachProvider } from "@/components/coach";
+import { ToastProvider } from "@/components/toast";
 
 function PasscodePrompt() {
   const { submitPasscode, continueOffline } = useAllotly();
@@ -42,7 +43,7 @@ function Shell() {
   const { showPasscodePrompt } = useAllotly();
   const isMobile = useIsMobile();
   if (showPasscodePrompt) return <PasscodePrompt />;
-  return <CoachProvider>{isMobile ? <MobileTabs /> : <DesktopDashboard />}</CoachProvider>;
+  return <ToastProvider><CoachProvider>{isMobile ? <MobileTabs /> : <DesktopDashboard />}</CoachProvider></ToastProvider>;
 }
 
 export default function App() {

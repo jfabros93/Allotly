@@ -110,6 +110,11 @@ describe("logging from a bot", () => {
     const r = await post({ text: "lunch 600, ran 2 miles" });
     expect(r.body.logged.map((l: any) => l.type)).toEqual(["food", "exercise"]);
   });
+  it("puts a 'yesterday' note on yesterday", async () => {
+    const r = await post({ text: "yesterday lunch 600" });
+    expect(r.body.logged[0]).toMatchObject({ name: "Lunch", calories: 600 });
+    expect(r.body.logged[0].date < today()).toBe(true);
+  });
   it("explains what to send when it can't log", async () => {
     expect((await post({})).status).toBe(400);
     expect((await post({ items: [{ name: "x", calories: -5 }] })).status).toBe(400);
@@ -227,6 +232,32 @@ describe("the in-app coach", () => {
 
     const state = await readState();
     expect(state.entries.map((e) => [e.label, e.kcal, e.source])).toEqual([["Chicken burrito", 650, "grok"], ["Coke", 140, "grok"]]);
+  });
+
+  it("undoes and corrects exactly the entries it names, including ones typed in the app", async () => {
+    process.env.XAI_API_KEY = "xai-test";
+    const mk = (label: string, source: "app" | "grok", at: number) => makeEntry({ date: today(), kind: "food", kcal: 200, label, source, at });
+    const burrito = mk("Burrito", "grok", 1), snack = mk("Snack", "app", 2);
+    await mutate((s) => ({ state: applyOp(s, { op: "addEntries", entries: [burrito, snack] }), result: null }));
+    let calls: any[] = [];
+    let system = "";
+    vi.stubGlobal("fetch", vi.fn(async (_u: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (body.input[0].role === "system") {
+        system = body.input[0].content;
+        expect(body.tools.map((t: any) => t.name)).not.toContain("undo_last_entry");
+        return reply({ id: "r1", output: calls });
+      }
+      return reply({ id: "r2", output_text: "Done." });
+    }));
+    calls = [{ type: "function_call", call_id: "c1", name: "remove_entries", arguments: JSON.stringify({ ids: [snack.id] }) }];
+    const r = await ask("undo that");
+    expect(system).toContain(`[${burrito.id}] Burrito 200; [${snack.id}] Snack 200`);
+    expect(r.body.removed).toEqual([snack.id]);
+    expect((await readState()).entries.map((e) => e.label)).toEqual(["Burrito"]);
+    calls = [{ type: "function_call", call_id: "c2", name: "update_entry", arguments: JSON.stringify({ id: burrito.id, calories: 720 }) }];
+    await ask("the burrito was 720");
+    expect((await readState()).entries[0].kcal).toBe(720);
   });
 
   it("answers a question without logging anything", async () => {

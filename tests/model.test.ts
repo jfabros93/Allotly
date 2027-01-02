@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { addDays, dayIndexOf, resolveDate, todayInTz, weekStartOf } from "../shared/dates.js";
 import { applyOp, applyOps, emptyState, logsForWeek, makeEntry, migrateV1, normalizeState, summarize, weekView } from "../shared/model.js";
-import { parseQuick } from "../shared/parse.js";
+import { parseQuick, parseQuickDay } from "../shared/parse.js";
+import { usualsFor } from "../shared/usuals.js";
+import { ACTIVITIES, estimateBurn } from "../shared/exercise.js";
 
 const SAT = "2026-12-26"; // a Saturday
 const MON = "2026-12-21";
@@ -130,5 +132,39 @@ describe("reading typed notes without AI", () => {
     expect(parseQuick("12 wings", 190)).toBeNull();
     expect(parseQuick("lunch 600 and a cookie", 190)).toBeNull(); // one unknown item sends the whole note
     expect(parseQuick("", 190)).toBeNull();
+  });
+});
+
+describe("which day a note is about", () => {
+  it("logs yesterday's food to yesterday, without the word in the name", () => {
+    for (const t of ["yesterday lunch 600", "lunch 600 yesterday", "Lunch yesterday 600"]) {
+      expect(parseQuickDay(t, 190)).toEqual({ day: "yesterday", items: [{ name: "Lunch", calories: 600, type: "food" }] });
+    }
+    expect(parseQuickDay("lunch 600", 190)?.day).toBe("today");
+  });
+  it("leaves unclear days to the coach", () => {
+    for (const t of ["monday lunch 600", "2 days ago lunch 600", "yesterday lunch 600, today snack 200", "last week pizza 900"]) expect(parseQuickDay(t, 190)).toBeNull();
+  });
+});
+
+describe("usuals, exercise and corrections", () => {
+  const e = (label: string, kcal: number, at: number, kind: "food" | "burn" = "food") => makeEntry({ date: SAT, kind, kcal, label, at });
+  it("ranks what is logged most, with the latest calories, then starters", () => {
+    const list = usualsFor([e("Pho", 600, 1), e("Bagel", 280, 2), e("pho", 650, 3), e("Food", 100, 4), e("Run 2 mi", 270, 5, "burn")], "food");
+    expect(list.slice(0, 2)).toEqual([{ label: "pho", kcal: 650 }, { label: "Bagel", kcal: 280 }]);
+    expect(list.map((u) => u.label)).toContain("Snack");
+    expect(list.some((u) => u.label === "Food" || u.label.startsWith("Run"))).toBe(false);
+  });
+  it("estimates burn from time or distance and weight", () => {
+    const by = (id: string) => ACTIVITIES.find((a) => a.id === id)!;
+    expect(estimateBurn(by("run"), 2, 190)).toBe(274);
+    expect(estimateBurn(by("walk"), 30, 190)).toBe(108);
+    expect(estimateBurn(by("walk"), 0, 190)).toBe(0);
+  });
+  it("corrects an entry, and ignores nonsense", () => {
+    const x = e("Latte", 190, 1);
+    const s = applyOp(emptyState(), { op: "addEntries", entries: [x] });
+    expect(applyOp(s, { op: "updateEntry", id: x.id, patch: { kcal: 120 } }).entries[0]).toMatchObject({ label: "Latte", kcal: 120, date: SAT });
+    expect(applyOp(s, { op: "updateEntry", id: x.id, patch: { kcal: -5 } }).entries[0].kcal).toBe(190);
   });
 });

@@ -2,39 +2,7 @@ import { useAllotly } from "@/state/allotly-store";
 import { fmt } from "@/lib/format";
 import { FLOOR } from "@/lib/week";
 
-/** Weekly budget + day target. Phase 2 swaps these for the redesigned components. */
-export function StatTiles({ variant }: { variant: "desktop" | "mobile" }) {
-  const { calc, day } = useAllotly();
-  const tiles = [
-    { value: fmt(calc.weekly), label: "Weekly budget", sub: `${fmt(calc.dailyBudget)} a day on average` },
-    { value: fmt(calc.targetFor(day)), label: `${day} target`, sub: "Rebalanced from what's left" },
-  ];
-  if (variant === "mobile") {
-    return (
-      <div className="grid grid-cols-2 gap-2.5">
-        {tiles.map((t) => (
-          <div key={t.label} className="rounded-xl border border-[#e5e7eb] bg-white p-3">
-            <div className="text-lg font-bold">{t.value}</div>
-            <div className="text-xs text-[#475569]">{t.label}</div>
-          </div>
-        ))}
-      </div>
-    );
-  }
-  return (
-    <div className="grid grid-cols-2 gap-3">
-      {tiles.map((t) => (
-        <div key={t.label} className="rounded-[14px] border border-[#e5e7eb] bg-white p-4">
-          <div className="text-2xl font-bold">{t.value}</div>
-          <div className="text-[13px] text-[#334155]">{t.label}</div>
-          <div className="text-xs text-[#64748b]">{t.sub}</div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** Planned-week and floor notices, shown under the tiles when they apply. */
+/** Planned-week and floor notices, shown under the hero when they apply. */
 export function Notices() {
   const { calc, day, plan } = useAllotly();
   const floorHit = calc.rawTargetFor(day) < FLOOR;

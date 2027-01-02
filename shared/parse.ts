@@ -46,3 +46,22 @@ export function parseQuick(text: string, weightLbs: number): ParsedItem[] | null
   }
   return items;
 }
+
+const WEEKDAY = /\b(mon|tues|wednes|thurs|fri|satur|sun)day\b/i;
+const YESTERDAY = /\b(?:yesterday(?:'s)?|last night)\b/gi;
+const TODAY = /\b(?:today|tonight|this (?:morning|afternoon|evening))\b/gi;
+
+/**
+ * Like parseQuick, but also understands "yesterday lunch 600". Returns null for
+ * days it can't place with confidence (weekday names, "2 days ago", or a mix of
+ * days in one note) so the coach can work those out.
+ */
+export function parseQuickDay(text: string, weightLbs: number): { items: ParsedItem[]; day: "today" | "yesterday" } | null {
+  if (WEEKDAY.test(text) || /\b(ago|last (?!night\b)\w+|tomorrow)\b/i.test(text)) return null;
+  const past = text.match(YESTERDAY) !== null;
+  const now = text.match(TODAY) !== null;
+  if (past && now) return null;
+  const rest = text.replace(YESTERDAY, " ").replace(TODAY, " ").replace(/\s+/g, " ").trim();
+  const items = parseQuick(rest, weightLbs);
+  return items ? { items, day: past ? "yesterday" : "today" } : null;
+}

@@ -19,7 +19,7 @@ function Bar({ pct, fill, height }: { pct: number; fill: string; height: string 
 
 /** "Left for Mon" hero with today's bar and the week bar merged in. */
 export function Hero({ variant }: { variant: "desktop" | "mobile" }) {
-  const { calc, day, logs } = useAllotly();
+  const { calc, day, date, today, logs } = useAllotly();
   const target = calc.targetFor(day);
   const net = dayNet(logs, day);
   const left = target - net;
@@ -27,18 +27,20 @@ export function Hero({ variant }: { variant: "desktop" | "mobile" }) {
   const { bg, shadow } = HERO_BG[kind];
   const dayPct = target > 0 ? net / target : 0;
   const weekLine = calc.remaining >= 0 ? `This week · ${fmt(calc.remaining)} left` : `This week · ${fmt(-calc.remaining)} over`;
+  const when = date === today ? "TODAY" : `FOR ${day.toUpperCase()}`;
+  const title = left < 0 ? `OVER ${when}` : `LEFT ${when}`;
   const weekPct = Math.round(calc.fill * 100);
 
   if (variant === "mobile") {
     return (
       <div className="rounded-[18px] p-5 text-white" style={{ background: bg }}>
         <div className="flex justify-between text-[11px] font-semibold tracking-[0.08em]">
-          <span>LEFT FOR {day.toUpperCase()}</span>
+          <span>{title}</span>
           <span>TARGET {fmt(target)}</span>
         </div>
-        <div className="mt-1 text-5xl leading-[1.1] font-extrabold tracking-[-0.03em]">{fmt(left)}</div>
+        <div className="mt-1 text-5xl leading-[1.1] font-extrabold tracking-[-0.03em]">{fmt(Math.abs(left))}</div>
         <div className="mt-3.5 flex flex-col gap-1.5">
-          <div className="flex justify-between text-xs"><span>{weekLine}</span><span>{weekPct}% used</span></div>
+          <div className="flex justify-between text-xs"><span>{weekLine}</span><span>of {fmt(calc.weekly)}</span></div>
           <Bar pct={calc.fill} fill="#ffffff" height="h-2" />
         </div>
       </div>
@@ -47,11 +49,11 @@ export function Hero({ variant }: { variant: "desktop" | "mobile" }) {
 
   return (
     <div className="rounded-[20px] p-7 text-white" style={{ background: bg, boxShadow: shadow }}>
-      <div className="text-xs font-semibold tracking-[0.08em] opacity-90">LEFT FOR {day.toUpperCase()}</div>
-      <div className="mt-1 text-6xl leading-[1.1] font-extrabold tracking-[-0.03em]">{fmt(left)}</div>
+      <div className="text-xs font-semibold tracking-[0.08em] opacity-90">{title}</div>
+      <div className="mt-1 text-6xl leading-[1.1] font-extrabold tracking-[-0.03em]">{fmt(Math.abs(left))}</div>
       <div className="mt-1 text-sm opacity-95">Target {fmt(target)} · {fmt(net)} net logged</div>
       <div className="mt-5 flex flex-col gap-1.5">
-        <div className="flex justify-between text-xs"><span>Today</span><span>{Math.round(dayPct * 100)}% of target</span></div>
+        <div className="flex justify-between text-xs"><span>{date === today ? "Today" : day}</span><span>{Math.round(dayPct * 100)}% of target</span></div>
         <Bar pct={dayPct} fill="#ffffff" height="h-2.5" />
       </div>
       <div className="mt-3.5 flex flex-col gap-1.5">

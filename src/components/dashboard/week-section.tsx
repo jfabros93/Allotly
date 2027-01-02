@@ -18,7 +18,7 @@ function useWeekRows(): Row[] {
       const net = food - burn;
       const target = calc.targetFor(d);
       const kind = outcomeKind(net, target);
-      const result = kind === "over" ? `Over ${fmt(net - target)}` : kind === "under" ? `Under ${fmt(target - net)}` : "On target";
+      const result = kind === "over" ? `${fmt(net - target)} over` : kind === "under" ? `${fmt(target - net)} ${d === calc.todayDay ? "left" : "under"}` : "On target";
       return { type: "logged", d, target, food, burn, net, kind, result };
     }
     const budget = calc.budgets[d];
@@ -40,8 +40,8 @@ function weekLeft(remaining: number) {
   return remaining >= 0 ? `${fmt(remaining)} left` : `${fmt(-remaining)} over`;
 }
 
-export function WeekSection({ variant }: { variant: "desktop" | "mobile" }) {
-  return variant === "mobile" ? <WeekMobile /> : <WeekDesktop />;
+export function WeekSection({ variant, onOpenDay }: { variant: "desktop" | "mobile"; onOpenDay: () => void }) {
+  return variant === "mobile" ? <WeekMobile onOpenDay={onOpenDay} /> : <WeekDesktop onOpenDay={onOpenDay} />;
 }
 
 function EvenOut() {
@@ -54,9 +54,10 @@ function EvenOut() {
   );
 }
 
-function WeekDesktop() {
-  const { calc, nudge } = useAllotly();
+function WeekDesktop({ onOpenDay }: { onOpenDay: () => void }) {
+  const { calc, nudge, setDay } = useAllotly();
   const rows = useWeekRows();
+  const open = (d: string) => { setDay(d); onOpenDay(); };
   const th = "px-3 text-right text-xs font-semibold text-[#64748b] first:text-left";
   const td = "px-3 py-[11px] text-right text-sm text-[#0f172a] first:rounded-l-lg first:text-left first:font-bold last:rounded-r-lg";
   return (
@@ -77,7 +78,7 @@ function WeekDesktop() {
               if (r.type === "logged") {
                 return (
                   <tr key={r.d} className={kindRow[r.kind]}>
-                    <td className={td}>{r.d}</td>
+                    <td className={td}><button type="button" aria-label={`Open ${r.d}`} onClick={() => open(r.d)} className="border-none bg-transparent p-0 font-bold text-[#4338ca] underline-offset-2 hover:underline">{r.d}</button></td>
                     <td className={td}>{fmt(r.target)}</td>
                     <td className={td}>{fmt(r.food)}</td>
                     <td className={td}>{fmt(r.burn)}</td>
@@ -99,7 +100,7 @@ function WeekDesktop() {
               }
               return (
                 <tr key={r.d} className="bg-[#f8fafc]">
-                  <td className={td}>{r.d}</td>
+                  <td className={td}><button type="button" aria-label={`Open ${r.d}`} onClick={() => open(r.d)} className="border-none bg-transparent p-0 font-bold text-[#4338ca] underline-offset-2 hover:underline">{r.d}</button></td>
                   <td className={td}>{fmt(r.target)}</td>
                   <td className={cn(td, "text-[#94a3b8]")}>–</td>
                   <td className={cn(td, "text-[#94a3b8]")}>–</td>
@@ -130,9 +131,10 @@ function WeekDesktop() {
   );
 }
 
-function WeekMobile() {
-  const { calc, nudge } = useAllotly();
+function WeekMobile({ onOpenDay }: { onOpenDay: () => void }) {
+  const { calc, nudge, setDay } = useAllotly();
   const rows = useWeekRows();
+  const open = (d: string) => { setDay(d); onOpenDay(); };
   return (
     <div className="flex flex-col gap-3.5">
       <div className="flex h-11 items-center justify-between">
@@ -146,14 +148,14 @@ function WeekMobile() {
         {rows.map((r) => {
           if (r.type === "logged") {
             return (
-              <div key={r.d} className={cn("grid grid-cols-[1fr_auto_auto] items-center gap-3 rounded-[10px] px-3 py-2.5", kindRow[r.kind])}>
+              <button type="button" key={r.d} onClick={() => open(r.d)} className={cn("border-none text-left text-[#0f172a] grid grid-cols-[1fr_auto_auto] items-center gap-3 rounded-[10px] px-3 py-2.5", kindRow[r.kind])}>
                 <div>
                   <div className="text-sm font-bold">{r.d}</div>
                   <div className="text-[11px] text-[#475569]">{fmt(r.food)} food · {fmt(r.burn)} exercise</div>
                 </div>
                 <div className="text-[15px] font-bold">{fmt(r.net)}</div>
                 <span className={cn("rounded-full px-2 py-[3px] text-[11px]", kindBadge[r.kind])}>{r.result}</span>
-              </div>
+              </button>
             );
           }
           if (r.type === "upcoming") {
@@ -169,13 +171,13 @@ function WeekMobile() {
             );
           }
           return (
-            <div key={r.d} className="grid grid-cols-[1fr_auto] items-center gap-3 rounded-[10px] bg-[#f8fafc] px-3 py-2.5">
+            <button type="button" key={r.d} onClick={() => open(r.d)} className="border-none text-left text-[#0f172a] grid grid-cols-[1fr_auto] items-center gap-3 rounded-[10px] bg-[#f8fafc] px-3 py-2.5">
               <div>
                 <div className="text-sm font-bold">{r.d}</div>
                 <div className="text-[11px] text-[#64748b]">{r.assumed !== null ? "Not logged · counted as an average day" : `Not logged · target ${fmt(r.target)}`}</div>
               </div>
               <div className="text-[15px] font-bold text-[#94a3b8]">{r.assumed !== null ? `≈ ${fmt(r.assumed)}` : "–"}</div>
-            </div>
+            </button>
           );
         })}
         <div className="bg-ink flex items-center justify-between rounded-[10px] p-3 text-white">
@@ -184,7 +186,7 @@ function WeekMobile() {
         </div>
       </div>
       <p className="m-0 text-[11px] leading-normal text-[#64748b]">
-        Dashed days share what's left. − / + moves 100 calories; the other upcoming days balance it out.
+        Tap a past day to see or fix it. Dashed days share what's left. − / + moves 100 calories; the other upcoming days balance it out.
       </p>
       <EvenOut />
     </div>

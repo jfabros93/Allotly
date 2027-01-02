@@ -4,20 +4,25 @@
  * the MCP endpoint uses, and answers in a sentence or two.
  */
 import { fmt, num } from "../../shared/format.js";
-import { summarize } from "../../shared/model.js";
+import { addDays } from "../../shared/dates.js";
+import { entriesOn, summarize, type Entry } from "../../shared/model.js";
 import { BadRequest, type LogResult } from "./actions.js";
 import { readState, todayFor } from "./store.js";
-import { TOOLS, callTool } from "./tools.js";
+import { COACH_TOOLS, callCoachTool } from "./tools.js";
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 export type CoachReply = { reply: string; logged: LogResult["logged"]; removed: string[] };
 
 const MAX_ROUNDS = 5;
 
+const listEntries = (list: Entry[]): string =>
+  list.map((e) => `[${e.id}] ${e.label} ${e.kind === "burn" ? "-" : ""}${e.kcal}`).join("; ") || "nothing yet";
+
 const systemPrompt = (ctx: { weight: number; floor: number; status: string; entries: string; date: string; day: string }) => `You are the coach inside Allotly, a weekly calorie budget app. The person uses you mainly to log food without looking up calories themselves.
 
 Right now: ${ctx.day} ${ctx.date}. ${ctx.status}
-Logged today: ${ctx.entries || "nothing yet"}.
+Entries, oldest first, as [id] name calories. The ids are for your tools only; never show them.
+${ctx.entries}
 Their weight: ${ctx.weight || "unknown"} lbs.
 
 How to act:
@@ -25,8 +30,8 @@ How to act:
 - If they name a brand or restaurant item, use its published calories as well as you know them.
 - For a workout or activity they did, call log_exercise with your estimate of calories burned at their weight.
 - If they only ask about a food ("how many calories in pho?", "can I fit a donut?"), answer and do not log it. Log only what they say they actually had.
-- If they say an entry was wrong, call undo_last_entry, then log the corrected version if they gave one.
-- For "how much do I have left?" use the numbers above, or call get_summary if you have logged something since.
+- "Undo that" means everything logged from their most recent message (the newest entries): call remove_entries with those ids. If they correct an amount or name, call update_entry instead of logging it again.
+- For "how much do I have left?" use the numbers above, or call get_summary if you have changed something since.
 - Days other than today: pass date as "yesterday", a day name, or YYYY-MM-DD.
 
 How to answer:
@@ -62,11 +67,11 @@ export async function runCoach(messages: ChatMessage[]): Promise<CoachReply> {
     weight: num(state.settings.weight),
     floor: 1400,
     status: sum.message,
-    entries: sum.entriesToday.map((e) => `${e.name} ${e.type === "exercise" ? "-" : ""}${e.calories}`).join(", "),
+    entries: `Today: ${listEntries(entriesOn(state.entries, today))}\nYesterday: ${listEntries(entriesOn(state.entries, addDays(today, -1)))}`,
     date: today,
     day: sum.day,
   });
-  const tools = TOOLS.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.inputSchema }));
+  const tools = COACH_TOOLS.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.inputSchema }));
 
   const logged: CoachReply["logged"] = [];
   const removed: string[] = [];
@@ -80,14 +85,14 @@ export async function runCoach(messages: ChatMessage[]): Promise<CoachReply> {
       let output: string;
       try {
         const args = call.arguments ? (JSON.parse(call.arguments) as Record<string, unknown>) : {};
-        const { text, data } = await callTool(call.name!, args);
-        const d = data as { logged?: LogResult["logged"]; removed?: { id: string } | null };
+        const { text, data } = await callCoachTool(call.name!, args);
+        const d = data as { logged?: LogResult["logged"]; removedIds?: string[] };
         if (Array.isArray(d.logged)) logged.push(...d.logged);
-        if (d.removed) {
-          removed.push(d.removed.id);
-          const i = logged.findIndex((l) => l.id === d.removed!.id);
+        (d.removedIds ?? []).forEach((id) => {
+          removed.push(id);
+          const i = logged.findIndex((l) => l.id === id);
           if (i >= 0) logged.splice(i, 1);
-        }
+        });
         output = text;
       } catch (e) {
         if (!(e instanceof BadRequest)) console.error("coach tool error:", e);
