@@ -1,5 +1,5 @@
 /** The things a model can do in Allotly. One list, used by the MCP endpoint and the in-app coach. */
-import { BadRequest, getSummary, logItems, logWeight, undoLast } from "./actions.js";
+import { BadRequest, getSummary, logItems, logWeight, removeEntries, undoLast, updateEntry } from "./actions.js";
 
 const ITEMS = {
   type: "array",
@@ -52,4 +52,29 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
     case "log_weight": { const r = await logWeight({ weight: args.weight_lbs, date: args.date }); return { text: r.message, data: r }; }
     default: throw new BadRequest(`Unknown tool: ${name}`);
   }
+}
+
+/**
+ * The in-app coach sees every entry with its id, including ones typed in the
+ * app, so it removes or corrects exactly the right one instead of "the last
+ * thing the bot logged".
+ */
+export const COACH_TOOLS = [
+  ...TOOLS.filter((t) => t.name !== "undo_last_entry"),
+  {
+    name: "remove_entries",
+    description: "Remove one or more logged entries by id. Use when the user says something was wrong or asks to undo.",
+    inputSchema: { type: "object", properties: { ids: { type: "array", minItems: 1, items: { type: "string" } } }, required: ["ids"] },
+  },
+  {
+    name: "update_entry",
+    description: "Correct the name or calories of one logged entry, by id.",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, calories: { type: "number" } }, required: ["id"] },
+  },
+];
+
+export async function callCoachTool(name: string, args: Record<string, unknown>): Promise<{ text: string; data: unknown }> {
+  if (name === "remove_entries") { const r = await removeEntries(args.ids); return { text: r.message, data: r }; }
+  if (name === "update_entry") { const r = await updateEntry(args); return { text: r.message, data: r }; }
+  return callTool(name, args);
 }

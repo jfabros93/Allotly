@@ -4,7 +4,7 @@ import { AppSidebar, NAV, type NavKey } from "@/components/app-sidebar";
 import { SiteHeader } from "@/components/site-header";
 import { DetailsSheet } from "@/components/details-sheet";
 import { Hero } from "@/components/dashboard/hero";
-import { Notices, StatTiles } from "@/components/dashboard/stat-tiles";
+import { Notices } from "@/components/dashboard/notices";
 import { LoggingSection } from "@/components/dashboard/logging-section";
 import { WeekSection } from "@/components/dashboard/week-section";
 import { WeighIns } from "@/components/dashboard/weigh-ins";
@@ -33,14 +33,13 @@ export function DesktopDashboard() {
           <section className="col-span-12 flex min-w-0 flex-col gap-5 xl:col-span-5">
             <Hero variant="desktop" />
             <CoachLauncher />
-            <StatTiles variant="desktop" />
             <Notices />
             <div id="section-log" className="scroll-mt-20">
               <LoggingSection variant="desktop" />
             </div>
           </section>
           <section className="col-span-12 flex min-w-0 flex-col gap-5 xl:col-span-7">
-            <div id="section-week" className="scroll-mt-20"><WeekSection variant="desktop" /></div>
+            <div id="section-week" className="scroll-mt-20"><WeekSection variant="desktop" onOpenDay={() => navigate("log")} /></div>
             <div id="section-weigh-ins" className="scroll-mt-20"><WeighIns variant="desktop" /></div>
           </section>
           <div id="section-plan" className="col-span-12 min-w-0 scroll-mt-20">

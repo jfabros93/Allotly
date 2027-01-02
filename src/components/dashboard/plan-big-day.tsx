@@ -89,7 +89,7 @@ function PerDayInputs({ p, s, touch }: { p: Draft; s: Scenario; touch?: boolean 
 
 function LowDaysNote({ days }: { days: string[] }) {
   if (days.length === 0) return null;
-  return <div className="text-xs text-[#b91c1c]">{days.join(", ")} below {fmt(FLOOR)}. That's too low to keep up with work and the twins.</div>;
+  return <div className="text-xs text-[#b91c1c]">{days.join(", ")} below {fmt(FLOOR)}. That's too low for a full day.</div>;
 }
 
 export function PlanBigDay({ variant }: { variant: "desktop" | "mobile" }) {

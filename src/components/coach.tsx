@@ -1,13 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowUp, Sparkles } from "lucide-react";
+import { ArrowUp, Sparkles, X } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useAllotly, type CoachLogged, type CoachMessage } from "@/state/allotly-store";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { fmt, num } from "@/lib/format";
-import { parseQuick } from "../../shared/parse.js";
+import { parseQuickDay, type ParsedItem } from "../../shared/parse.js";
+import { addDays } from "../../shared/dates.js";
 import { cn } from "@/lib/utils";
 
-type Msg = { id: number; role: "user" | "assistant"; content: string; logged?: CoachLogged[]; error?: boolean };
+type Msg = { id: number; role: "user" | "assistant"; content: string; logged?: CoachLogged[]; removedIds?: string[]; error?: boolean };
 type CoachApi = { open: (text?: string) => void };
 
 const Ctx = createContext<CoachApi | null>(null);
@@ -33,7 +34,7 @@ function useKeyboardInset(active: boolean): { inset: number; height: number | nu
 }
 
 const STORE_KEY = "allotly-coach";
-const SUGGESTIONS = ["How much do I have left today?", "What can I eat for about 500 calories?", "Undo the last thing you logged"];
+const SUGGESTIONS = ["How much do I have left today?", "What can I eat for about 500 calories?"];
 
 /** Today's conversation only: a new day starts with a clean chat. */
 const loadChat = (today: string): Msg[] => {
@@ -43,19 +44,27 @@ const loadChat = (today: string): Msg[] => {
   } catch { return []; }
 };
 
-function LoggedChips({ items }: { items: CoachLogged[] }) {
+/** What was just logged, each with its own remove button. */
+function LoggedChips({ items, removed, onRemove }: { items: CoachLogged[]; removed: string[]; onRemove: (id: string) => void }) {
   return (
-    <div className="mt-2 flex flex-wrap gap-1.5">
-      {items.map((l) => (
-        <span key={l.id} className={cn("rounded-full px-2.5 py-1 text-xs font-medium", l.type === "exercise" ? "bg-[#dcfce7] text-[#166534]" : "bg-[#ede9fe] text-[#5b21b6]")}>
-          {l.name} {l.type === "exercise" ? "−" : ""}{fmt(l.calories)}
-        </span>
-      ))}
+    <div className="mt-2 flex flex-col gap-1.5">
+      {items.map((l) => {
+        const gone = removed.includes(l.id);
+        return (
+          <div key={l.id} className={cn("flex min-h-11 items-center gap-2 rounded-xl bg-white pl-3 text-sm", gone && "text-[#64748b] line-through")}>
+            <span className="min-w-0 flex-1 truncate">{l.name}</span>
+            <span className={cn("font-semibold tabular-nums", !gone && l.type === "exercise" && "text-[#15803d]")}>{l.type === "exercise" ? "−" : ""}{fmt(l.calories)}</span>
+            {gone ? <span className="w-3" /> : (
+              <button type="button" aria-label={`Remove ${l.name}`} onClick={() => onRemove(l.id)} className="flex size-11 shrink-0 items-center justify-center border-none bg-transparent text-[#64748b]"><X className="size-4" /></button>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-function Bubble({ m }: { m: Msg }) {
+function Bubble({ m, onRemove }: { m: Msg; onRemove: (id: string) => void }) {
   const mine = m.role === "user";
   return (
     <div className={cn("flex", mine ? "justify-end" : "justify-start")}>
@@ -67,14 +76,14 @@ function Bubble({ m }: { m: Msg }) {
         )}
       >
         {m.content}
-        {m.logged && m.logged.length > 0 && <LoggedChips items={m.logged} />}
+        {m.logged && m.logged.length > 0 && <LoggedChips items={m.logged} removed={m.removedIds ?? []} onRemove={onRemove} />}
       </div>
     </div>
   );
 }
 
 export function CoachProvider({ children }: { children: ReactNode }) {
-  const { today, leftToday, settings, addItems, askCoach } = useAllotly();
+  const { today, leftToday, settings, addItems, askCoach, removeEntries, usuals } = useAllotly();
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<Msg[]>(() => loadChat(today));
@@ -96,6 +105,23 @@ export function CoachProvider({ children }: { children: ReactNode }) {
 
   const push = (m: Omit<Msg, "id">) => setMessages((prev) => [...prev, { ...m, id: nextId.current++ }]);
 
+  const markRemoved = (ids: string[]) => {
+    if (ids.length) setMessages((prev) => prev.map((m) => (m.logged?.some((l) => ids.includes(l.id)) ? { ...m, removedIds: [...(m.removedIds ?? []), ...ids] } : m)));
+  };
+  const removeLogged = (id: string) => { removeEntries([id]); markRemoved([id]); };
+
+  /** Log items whose calories are already known, and say so in the chat. */
+  const logNow = (items: ParsedItem[], when: "today" | "yesterday") => {
+    const onDate = when === "yesterday" ? addDays(today, -1) : today;
+    const ids = addItems(items, onDate);
+    const left = leftToday - items.reduce((n, i) => n + (i.type === "exercise" ? -i.calories : i.calories), 0);
+    push({
+      role: "assistant",
+      content: when === "yesterday" ? "Logged for yesterday." : `Logged. ${left >= 0 ? `${fmt(left)} left today.` : `${fmt(-left)} over today's target.`}`,
+      logged: items.map((i, n) => ({ id: ids[n] ?? String(n), name: i.name, calories: i.calories, type: i.type, date: onDate })),
+    });
+  };
+
   const send = useCallback(async (raw: string) => {
     const content = raw.trim();
     if (!content || busy) return;
@@ -103,25 +129,18 @@ export function CoachProvider({ children }: { children: ReactNode }) {
     push({ role: "user", content });
 
     // Notes that already carry the calories ("lunch 600") are logged on the spot, no AI needed.
-    const quick = parseQuick(content, num(settings.weight));
-    if (quick) {
-      const ids = addItems(quick, today);
-      const net = quick.reduce((n, i) => n + (i.type === "exercise" ? -i.calories : i.calories), 0);
-      const left = leftToday - net;
-      push({
-        role: "assistant",
-        content: `Logged. ${left >= 0 ? `${fmt(left)} left today.` : `${fmt(-left)} over today's target.`}`,
-        logged: quick.map((i, n) => ({ id: ids[n] ?? String(n), name: i.name, calories: i.calories, type: i.type, date: today })),
-      });
-      return;
-    }
+    const quick = parseQuickDay(content, num(settings.weight));
+    if (quick) { logNow(quick.items, quick.day); return; }
 
     setBusy(true);
-    const history: CoachMessage[] = [...messagesRef.current.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.content })), { role: "user" as const, content }].slice(-12);
+    const history: CoachMessage[] = [...messagesRef.current.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.logged?.length ? `${m.content} (${m.logged.map((l) => `${l.name} ${l.calories}`).join(", ")})` : m.content })), { role: "user" as const, content }].slice(-12);
     const r = await askCoach(history);
     setBusy(false);
     if ("error" in r) push({ role: "assistant", content: r.error, error: true });
-    else push({ role: "assistant", content: r.reply, logged: r.logged });
+    else {
+      markRemoved(r.removed);
+      push({ role: "assistant", content: r.reply, logged: r.logged });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, settings.weight, today, leftToday, addItems, askCoach]);
 
@@ -174,6 +193,14 @@ export function CoachProvider({ children }: { children: ReactNode }) {
                 <div className="text-sm leading-normal text-[#475569]">
                   Say it however you like. I'll work out the calories and log it. You can also ask about a food before you eat it.
                 </div>
+                <div className="mt-1 text-xs text-[#64748b]">Your usuals</div>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {usuals.food.slice(0, 3).map((u) => (
+                    <button key={u.label} type="button" onClick={() => logNow([{ name: u.label, calories: u.kcal, type: "food" }], "today")} className="min-h-11 max-w-full truncate rounded-full border border-[#ddd6fe] bg-[#f5f3ff] px-3.5 text-sm text-[#5b21b6]">
+                      + {u.label} {fmt(u.kcal)}
+                    </button>
+                  ))}
+                </div>
                 <div className="mt-1 flex flex-col gap-2">
                   {SUGGESTIONS.map((s) => (
                     <button key={s} type="button" onClick={() => void send(s)} className="min-h-11 rounded-xl border border-[#e2e8f0] bg-white px-3 text-sm text-[#0f172a]">
@@ -183,7 +210,7 @@ export function CoachProvider({ children }: { children: ReactNode }) {
                 </div>
               </div>
             )}
-            {messages.map((m) => <Bubble key={m.id} m={m} />)}
+            {messages.map((m) => <Bubble key={m.id} m={m} onRemove={removeLogged} />)}
             {busy && (
               <div className="flex justify-start">
                 <div className="flex gap-1 rounded-2xl rounded-bl-md bg-[#f1f5f9] px-4 py-3.5" role="status" aria-label="Coach is thinking">

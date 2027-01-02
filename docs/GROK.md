@@ -10,7 +10,8 @@ One tap opens it: the round button in the middle of the tab bar on a phone, the
 
 - "2 eggs and toast with a latte" - it estimates each item, logs them, and says what's left.
 - "Can I fit a bowl of pho?" - it answers and logs nothing.
-- "That was wrong, it was a small latte" - it removes its last entry and logs the fix.
+- "Undo that" or "the latte was 120" - it removes or corrects that exact entry. Each logged item in the chat also has its own × button.
+- "Yesterday lunch 600" - it goes on yesterday.
 - "lunch 600" - notes that already have the calories are logged instantly, without calling Grok.
 
 **Setup:** create a key at console.x.ai, add it to the Vercel project as

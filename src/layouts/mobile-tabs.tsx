@@ -4,7 +4,7 @@ import { MobileTabBar, type MobileTab } from "@/components/mobile-tab-bar";
 import { DetailsSheet } from "@/components/details-sheet";
 import { SyncDot } from "@/components/brand";
 import { Hero } from "@/components/dashboard/hero";
-import { Notices, StatTiles } from "@/components/dashboard/stat-tiles";
+import { Notices } from "@/components/dashboard/notices";
 import { LoggingSection } from "@/components/dashboard/logging-section";
 import { WeekSection } from "@/components/dashboard/week-section";
 import { WeighIns } from "@/components/dashboard/weigh-ins";
@@ -42,12 +42,11 @@ export function MobileTabs() {
             </div>
             <Hero variant="mobile" />
             <CoachLauncher />
-            <StatTiles variant="mobile" />
             <Notices />
             <LoggingSection variant="mobile" />
           </>
         )}
-        {tab === "week" && <WeekSection variant="mobile" />}
+        {tab === "week" && <WeekSection variant="mobile" onOpenDay={() => change("today")} />}
         {tab === "plan" && <PlanBigDay variant="mobile" />}
         {tab === "weight" && <WeighIns variant="mobile" />}
       </div>

@@ -7,6 +7,7 @@ import {
   type Entry, type EntryKind, type Op, type State,
 } from "../../shared/model.js";
 import type { ParsedItem } from "../../shared/parse.js";
+import { usualsFor, type Usual } from "../../shared/usuals.js";
 
 const CACHE_KEY = "allotly-v2";
 const V1_KEY = "dynamic-calorie-counter-v1";
@@ -17,7 +18,7 @@ const POLL_MS = 60_000;
 export type SyncStatus = "saved" | "syncing" | "offline";
 export type CoachMessage = { role: "user" | "assistant"; content: string };
 export type CoachLogged = { id: string; name: string; calories: number; type: "food" | "exercise"; date: string };
-export type CoachResult = { reply: string; logged: CoachLogged[] } | { error: string; needsKey?: boolean };
+export type CoachResult = { reply: string; logged: CoachLogged[]; removed: string[] } | { error: string; needsKey?: boolean };
 
 type Store = {
   settings: Settings;
@@ -33,6 +34,11 @@ type Store = {
   today: string;
   weekStart: string;
   dayEntries: Entry[];
+  entries: Entry[];
+  usuals: Record<EntryKind, Usual[]>;
+  updateEntry: (id: string, patch: { label?: string; kcal?: number }) => void;
+  /** Put removed entries back exactly as they were. */
+  restoreEntries: (list: Entry[]) => void;
   /** Day totals carried over from the old version of the app that still need a keep/remove answer. */
   importedCount: number;
   calc: WeekCalc;
@@ -249,6 +255,8 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
     [state.entries, weekStart],
   );
 
+  const usuals = useMemo(() => ({ food: usualsFor(state.entries, "food"), burn: usualsFor(state.entries, "burn") }), [state.entries]);
+
   const addEntries = (list: { kind: EntryKind; kcal: number; label: string }[], onDate: string = date): string[] => {
     const now = Date.now();
     const entries = list
@@ -258,20 +266,31 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
     return entries.map((e) => e.id);
   };
 
+  /** Wait until everything typed here has reached the server, so the coach sees it. */
+  const settle = async () => {
+    for (let i = 0; i < 40 && (busyRef.current || pendingRef.current.length > 0); i++) {
+      if (busyRef.current) { await new Promise((r) => setTimeout(r, 100)); continue; }
+      const before = pendingRef.current.length;
+      await syncRef.current();
+      if (pendingRef.current.length >= before) return; // not getting through; don't hang
+    }
+  };
+
   const askCoach = async (messages: CoachMessage[]): Promise<CoachResult> => {
     const passcode = ls.get(PASSCODE_KEY);
     if (!passcode) return { error: "The coach needs sync turned on. Reload and enter your passcode." };
     try {
+      await settle();
       const res = await fetch("/api/coach", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Allotly-Passcode": passcode },
         body: JSON.stringify({ messages }),
       });
-      const data = (await res.json()) as { reply?: string; logged?: CoachLogged[]; error?: string; needsKey?: boolean };
+      const data = (await res.json()) as { reply?: string; logged?: CoachLogged[]; removed?: string[]; error?: string; needsKey?: boolean };
       if (!res.ok || !data.reply) return { error: data.error ?? "The coach didn't answer. Try again.", needsKey: data.needsKey };
       // The coach logs on the server; pull the result in.
-      void sync();
-      return { reply: data.reply, logged: data.logged ?? [] };
+      await syncRef.current();
+      return { reply: data.reply, logged: data.logged ?? [], removed: data.removed ?? [] };
     } catch {
       return { error: "Couldn't reach the coach. Check your connection and try again." };
     }
@@ -292,7 +311,7 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
 
   const store: Store = {
     settings: state.settings, logs, weighins: state.weighins, plan, shifts,
-    day, date, today, weekStart, dayEntries, importedCount, calc,
+    day, date, today, weekStart, dayEntries, entries: state.entries, usuals, importedCount, calc,
     calPerMile: num(state.settings.weight) * 0.72,
     syncStatus, showPasscodePrompt,
     hasShifts: calc.upcoming.some((d) => Math.abs(shifts[d] || 0) > 0.5),
@@ -303,6 +322,8 @@ export function AllotlyProvider({ children }: { children: ReactNode }) {
     leftToday,
     canSync: !!ls.get(PASSCODE_KEY),
     askCoach,
+    updateEntry: (id, patch) => dispatch({ op: "updateEntry", id, patch }),
+    restoreEntries: (list) => dispatch({ op: "addEntries", entries: list }),
     removeEntries: (ids) => ids.forEach((id) => dispatch({ op: "deleteEntry", id })),
     clearDay: (d) => dispatch({ op: "clearDay", date: dateForDay(weekStart, d) }),
     clearWeek: () => {

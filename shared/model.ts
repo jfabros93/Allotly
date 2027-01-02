@@ -45,6 +45,7 @@ export type State = {
 export type Op =
   | { op: "addEntries"; entries: Entry[] }
   | { op: "deleteEntry"; id: string }
+  | { op: "updateEntry"; id: string; patch: { label?: string; kcal?: number } }
   | { op: "clearDay"; date: string }
   | { op: "clearWeek"; weekStart: string }
   | { op: "resolveImport"; weekStart: string; keep: boolean }
@@ -143,6 +144,12 @@ export function applyOp(state: State, op: Op): State {
     }
     case "deleteEntry":
       return { ...state, entries: state.entries.filter((e) => e.id !== op.id) };
+    case "updateEntry": {
+      const patch: { label?: string; kcal?: number } = {};
+      if (typeof op.patch?.label === "string" && op.patch.label.trim()) patch.label = op.patch.label;
+      if (typeof op.patch?.kcal === "number") patch.kcal = op.patch.kcal;
+      return { ...state, entries: state.entries.map((e) => (e.id === op.id ? sanitizeEntry({ ...e, ...patch }) ?? e : e)) };
+    }
     case "clearDay":
       return isYmd(op.date) ? { ...state, entries: state.entries.filter((e) => e.date !== op.date) } : state;
     case "clearWeek": {
